@@ -1,0 +1,66 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-bg: #4455eb;
+  --color-board: #939cef;
+  --color-board-node: #e6e6e6;
+  --color-board-node-start: #4455eb;
+  --color-board-node-end: #24c829;
+  --color-board-node-wall: #eb4444;
+  --color-board-node-wall-shadow: #c22e2e;
+  --color-board-node-explored-1: #dadbb4;
+  --color-board-node-explored-2: #ccd239;
+  --color-board-node-path: #9ba3e8;
+}
+
+.debugrc {
+  background-size: 14px 14px;
+  background-image:
+    linear-gradient(to right, rgba(255, 0, 0, 0.255) 0.5px, transparent 0.5px),
+    linear-gradient(to bottom, rgba(255, 0, 0, 0.255) 0.5px, transparent 0.5px);
+}
+
+p,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  @apply m-0;
+}
+
+.debug {
+  @apply border border-solid border-red-500;
+}
+
+:root {
+  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+
+  color: rgba(255, 255, 255, 0.87);
+  background-color: #4455eb;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  font-weight: 500;
+  color: #646cff;
+  text-decoration: inherit;
+}
+a:hover {
+  color: #535bf2;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  place-items: center;
+  min-width: 320px;
+  min-height: 100vh;
+}

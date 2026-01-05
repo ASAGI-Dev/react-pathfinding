@@ -1,0 +1,35 @@
+{
+  "arrowParens": "always",
+  "singleQuote": true,
+  "jsxSingleQuote": true,
+  "bracketSpacing": true,
+  "bracketSameLine": false,
+  "tabWidth": 2,
+  "semi": true,
+  "importOrder": [
+    "^react(.*)",
+    "^@core/(.*)$",
+    "<THIRD_PARTY_MODULES>",
+    "services/",
+    "shared/",
+    "shared/layout/",
+    "shared/components/",
+    "shared/types/",
+    "shared/utils/",
+    "hooks/",
+    "utils",
+    "routes/",
+    ".svg",
+    "^../(.*)$",
+    "(?=./styles.module.scss)",
+    "^@ui/(.*)$",
+    "^[./]"
+  ],
+  "importOrderSeparation": true,
+  "importOrderSortSpecifiers": true,
+  "importOrderGroupNamespaceSpecifiers": true,
+  "plugins": [
+    "@trivago/prettier-plugin-sort-imports",
+    "prettier-plugin-tailwindcss"
+  ]
+}
