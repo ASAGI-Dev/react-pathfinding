@@ -1,9 +1,13 @@
+import { useEventListener } from 'usehooks-ts';
+
 import { BoardEngine } from '../utils/board-engine';
 
 import { Board } from '../components/Board/Board';
 
 const Homepage = () => {
   const boards = BoardEngine.generate(16, 14);
+
+  useEventListener('contextmenu', (event) => event.preventDefault());
 
   return (
     <Board>
