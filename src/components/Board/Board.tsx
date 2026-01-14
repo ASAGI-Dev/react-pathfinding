@@ -15,22 +15,22 @@ interface BoardComposition {
 }
 
 type BoardContext = {
-  isMouseDown: boolean;
+  isMouseDown: TMouseDownButton | false;
 };
 export const BoardContext = createContext<BoardContext>({
   isMouseDown: false,
 });
 
 const Board: React.FC<Board> & BoardComposition = ({ children }) => {
-  const [mouseDown, setMouseDown] = useState<boolean>(false);
+  const [mouseDown, setMouseDown] = useState<TMouseDownButton | false>(false);
   const delayMouseDown = useRef<number>(null);
 
-  const handleOnMouseDown = useCallback(() => {
+  const handleOnMouseDown = useCallback((action: typeof mouseDown) => {
     if (delayMouseDown.current) {
       clearTimeout(delayMouseDown.current);
     }
     delayMouseDown.current = setTimeout(() => {
-      setMouseDown(true);
+      setMouseDown(action);
     }, 10);
   }, []);
 
@@ -50,7 +50,10 @@ const Board: React.FC<Board> & BoardComposition = ({ children }) => {
   //   [mouseDown],
   // );
 
-  useEventListener('mousedown', handleOnMouseDown);
+  useEventListener('mousedown', (event) => {
+    if (event.button < 0 || event.button > 2) return;
+    handleOnMouseDown(event.button as TMouseDownButton);
+  });
   useEventListener('mouseup', handleOnMouseUp);
   // useEventListener('mousemove', handleOnMouseMove);
 

@@ -16,7 +16,7 @@ import Explored from './Node/Explored';
 import Path from './Node/Path';
 import Start from './Node/Start';
 import Wall from './Node/Wall';
-import { BoardNodeState } from './type';
+import { BoardNodeAction, BoardNodeState } from './type';
 
 interface Node {
   state: (typeof BoardNodeState)[keyof typeof BoardNodeState];
@@ -33,22 +33,47 @@ const Node: React.FC<Node> & NodeBlockComposition = ({ state }) => {
 
   const nodeRef = useRef<HTMLDivElement>(null);
 
-  const handleNodeOnClick = useCallback(() => {
-    if (nodeState === BoardNodeState.Default) {
-      setNodeState(BoardNodeState.Wall);
-      return;
-    }
-    if (nodeState === BoardNodeState.Wall) {
-      setNodeState(BoardNodeState.Default);
-      return;
-    }
-  }, [nodeState]);
+  const handleNodeOnClick = useCallback(
+    (type: (typeof BoardNodeAction)[keyof typeof BoardNodeAction]): void => {
+      const createWall = () => {
+        if (nodeState === BoardNodeState.Default) {
+          setNodeState(BoardNodeState.Wall);
+          return;
+        }
+      };
+      const removeWall = () => {
+        if (nodeState === BoardNodeState.Wall) {
+          setNodeState(BoardNodeState.Default);
+          return;
+        }
+      };
+      if (type === BoardNodeAction.Create) {
+        createWall();
+        return;
+      }
+      if (type === BoardNodeAction.Delete) {
+        removeWall();
+        return;
+      }
+      if (type === BoardNodeAction.CreateDelete) {
+        createWall();
+        removeWall();
+        return;
+      }
+    },
+    [nodeState],
+  );
 
   const handleOnMouseEnter = useCallback(() => {
     if (!nodeRef.current) return null;
-    if (!isTouched && isMouseDown) {
+    if (!isTouched && isMouseDown === 0) {
       setIsTouched(true);
-      handleNodeOnClick();
+      handleNodeOnClick(BoardNodeAction.Create);
+      return;
+    }
+    if (!isTouched && isMouseDown === 2) {
+      setIsTouched(true);
+      handleNodeOnClick(BoardNodeAction.Delete);
       return;
     }
   }, [isTouched, isMouseDown, nodeState]);
@@ -75,7 +100,14 @@ const Node: React.FC<Node> & NodeBlockComposition = ({ state }) => {
         }),
       )}
       role='button'
-      onMouseDown={handleNodeOnClick}
+      onMouseDown={(event) => {
+        if (event.button === 0) {
+          handleNodeOnClick(BoardNodeAction.Create);
+        }
+        if (event.button === 2) {
+          handleNodeOnClick(BoardNodeAction.Delete);
+        }
+      }}
     >
       {nodeState === BoardNodeState.Start && <Start />}
       {nodeState === BoardNodeState.End && <End />}
