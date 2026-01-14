@@ -18,10 +18,15 @@ export const BoardEngine = {
     }
 
     // initiate node A position
-    const nodeStartPos: [number, number] = [1, 1];
+    let nodeStartPos: [number, number] = [0, 0];
 
     // initiate node B position
-    const nodeFinalPos: [number, number] = [arrXY.length - 2, arrXY.length];
+    let nodeFinalPos: [number, number] = [1, 1];
+
+    if (arrXY.length > 2) {
+      nodeStartPos = [1, 1];
+      nodeFinalPos = [arrXY.length - 2, sizeX - 2];
+    }
 
     arrXY[nodeStartPos[0]][nodeStartPos[1]] = BoardNodeState.Start;
     arrXY[nodeFinalPos[0]][nodeFinalPos[1]] = BoardNodeState.End;
