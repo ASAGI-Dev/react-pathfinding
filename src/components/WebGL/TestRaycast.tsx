@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 
 import { Box, CycleRaycast, OrbitControls } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';

@@ -1,0 +1,122 @@
+import {
+  BoardNodeState,
+  type TBoardNodeState,
+  type ThemeId,
+} from '../components/Board/type';
+
+export interface ThemePalette {
+  id: ThemeId;
+  name: string;
+  isDark: boolean;
+  /** CSS background for outer viewport */
+  appBgHex: string;
+  /** Three.js scene background color */
+  canvasBgHex: string;
+  /** Base platform slab underneath the grid */
+  boardBaseHex: string;
+  /** Subtle outer rim of the platform */
+  boardRimHex: string;
+  /** Ambient & hemisphere lighting tuning */
+  ambientIntensity: number;
+  dirLightIntensity: number;
+  bloomIntensity: number;
+  bloomThreshold: number;
+  /** 3D highway line color drawn above the shortest path */
+  pathRibbonHex: string;
+  /** Node state colors */
+  nodes: Record<TBoardNodeState, string>;
+  /** Hover tint color */
+  hoverHex: string;
+}
+
+export const THEMES: Record<ThemeId, ThemePalette> = {
+  'motorways-day': {
+    id: 'motorways-day',
+    name: 'Motorways Day',
+    isDark: false,
+    appBgHex: '#e9e3d7',
+    canvasBgHex: '#e9e3d7',
+    boardBaseHex: '#d4cbbB',
+    boardRimHex: '#c3b8a5',
+    ambientIntensity: 1.15,
+    dirLightIntensity: 1.35,
+    bloomIntensity: 0.25,
+    bloomThreshold: 0.85,
+    pathRibbonHex: '#fff9ed',
+    hoverHex: '#d8cfb8',
+    nodes: {
+      [BoardNodeState.Default]: '#f7f4ec',
+      [BoardNodeState.Start]: '#3563e9',
+      [BoardNodeState.End]: '#1ea971',
+      [BoardNodeState.Wall]: '#df544c',
+      [BoardNodeState.Open]: '#f5b83d',
+      [BoardNodeState.Explored_1]: '#a6cadb',
+      [BoardNodeState.Explored_2]: '#82b3ca',
+      [BoardNodeState.Path]: '#ff8533',
+    },
+  },
+  'motorways-night': {
+    id: 'motorways-night',
+    name: 'Motorways Night',
+    isDark: true,
+    appBgHex: '#151821',
+    canvasBgHex: '#151821',
+    boardBaseHex: '#1e222e',
+    boardRimHex: '#282d3d',
+    ambientIntensity: 0.85,
+    dirLightIntensity: 1.25,
+    bloomIntensity: 0.65,
+    bloomThreshold: 0.55,
+    pathRibbonHex: '#fff3d1',
+    hoverHex: '#3c445c',
+    nodes: {
+      [BoardNodeState.Default]: '#262b38',
+      [BoardNodeState.Start]: '#4d7cff',
+      [BoardNodeState.End]: '#25d08a',
+      [BoardNodeState.Wall]: '#e65555',
+      [BoardNodeState.Open]: '#f7c348',
+      [BoardNodeState.Explored_1]: '#375a75',
+      [BoardNodeState.Explored_2]: '#2e7285',
+      [BoardNodeState.Path]: '#ff8c3b',
+    },
+  },
+  'classic-indigo': {
+    id: 'classic-indigo',
+    name: 'Classic Indigo',
+    isDark: true,
+    appBgHex: '#3342c4',
+    canvasBgHex: '#3342c4',
+    boardBaseHex: '#7c87e8',
+    boardRimHex: '#6370de',
+    ambientIntensity: 1.0,
+    dirLightIntensity: 1.2,
+    bloomIntensity: 0.5,
+    bloomThreshold: 0.6,
+    pathRibbonHex: '#ffffff',
+    hoverHex: '#b8c0ff',
+    nodes: {
+      [BoardNodeState.Default]: '#eaecfa',
+      [BoardNodeState.Start]: '#3b4ce8',
+      [BoardNodeState.End]: '#20bd5a',
+      [BoardNodeState.Wall]: '#eb4444',
+      [BoardNodeState.Open]: '#f7c945',
+      [BoardNodeState.Explored_1]: '#a5c4e8',
+      [BoardNodeState.Explored_2]: '#86b0e0',
+      [BoardNodeState.Path]: '#ff8a3d',
+    },
+  },
+};
+
+/**
+ * Target 3D tile thickness (Y height) for each node state
+ */
+export const NODE_TARGET_HEIGHT: Record<TBoardNodeState, number> = {
+  [BoardNodeState.Default]: 0.14,
+  [BoardNodeState.Explored_1]: 0.21,
+  [BoardNodeState.Explored_2]: 0.23,
+  [BoardNodeState.Open]: 0.31,
+  [BoardNodeState.Path]: 0.44,
+  [BoardNodeState.Wall]: 0.58,
+  [BoardNodeState.Start]: 0.52,
+  [BoardNodeState.End]: 0.52,
+};
