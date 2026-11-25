@@ -9,6 +9,7 @@ export interface AlgorithmMeta {
   name: string;
   shortName: string;
   badge: string;
+  color: string;
   guaranteesShortest: boolean;
   description: string;
 }
@@ -19,6 +20,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: 'A* Search',
     shortName: 'A*',
     badge: 'f(n) = g(n) + h(n)',
+    color: '#ff7b29',
     guaranteesShortest: true,
     description:
       'Combines exact step cost g(n) from Start with Manhattan heuristic h(n) to Target.',
@@ -28,6 +30,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: "Dijkstra's Algorithm",
     shortName: 'Dijkstra',
     badge: 'Cost g(n)',
+    color: '#3b82f6',
     guaranteesShortest: true,
     description:
       'Explores outward uniformly by cumulative step distance g(n), guaranteeing the shortest path.',
@@ -37,6 +40,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: 'Breadth-First Search',
     shortName: 'BFS',
     badge: 'Wavefront',
+    color: '#10b981',
     guaranteesShortest: true,
     description:
       'Expands layer by layer in an unweighted diamond wavefront; guarantees the shortest route.',
@@ -46,6 +50,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: 'Greedy Best-First',
     shortName: 'Greedy',
     badge: 'Heuristic h(n)',
+    color: '#eab308',
     guaranteesShortest: false,
     description:
       'Rushes toward the goal using only heuristic distance h(n). Fast, but can take detours around walls.',
@@ -55,6 +60,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: 'Bidirectional Swarm',
     shortName: 'Bi-BFS',
     badge: 'Dual Frontier',
+    color: '#8b5cf6',
     guaranteesShortest: true,
     description:
       'Launches two simultaneous wavefronts from Start and Target that meet in the middle.',
@@ -64,6 +70,7 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     name: 'Depth-First Search',
     shortName: 'DFS',
     badge: 'Deep Corridor',
+    color: '#ec4899',
     guaranteesShortest: false,
     description:
       'Plunges deep along one direction before backtracking. Explores winding corridors rather than shortest paths.',
@@ -98,13 +105,28 @@ export interface AnimationStep {
 }
 
 export interface PathfindingResult {
+  algorithm: AlgorithmId;
   steps: AnimationStep[];
   pathIndices: number[];
   foundPath: boolean;
+  /** Number of nodes evaluated/closed during search */
   exploredCount: number;
+  /** Total unique nodes ever added to the open frontier */
   totalOpenedCount: number;
+  /** Remaining open frontier nodes still queued when search ended */
+  remainingOpenCount: number;
+  /** Number of steps in the final tracked shortest path */
   pathLength: number;
+  /** Number of walls on the board during this run */
+  wallCount: number;
+  /** Ratio of pathLength / exploredCount as a percentage [0..100] */
+  efficiencyPct: number;
+  /** Execution time in milliseconds (high-precision) */
   computeTimeMs: number;
+  /** Execution time in microseconds */
+  computeTimeUs: number;
+  /** Remaining Manhattan distance to Target at each exploration step (for convergence chart) */
+  convergenceTrace: number[];
 }
 
 const DIRS: readonly [number, number][] = [
@@ -257,6 +279,7 @@ export function runPathfindingAlgorithm(params: {
   inOpen[startIdx] = 1;
 
   const steps: AnimationStep[] = [];
+  const convergenceTrace: number[] = [];
   const openedSet = new Set<number>();
   let foundPath = false;
   let discoveryOrder = 0;
@@ -310,12 +333,14 @@ export function runPathfindingAlgorithm(params: {
     if (closed[currIdx]) continue;
     closed[currIdx] = 1;
 
+    const [cr, cc] = fromLinearIndex(currIdx, cols);
+    convergenceTrace.push(manhattan(cr, cc, endPos[0], endPos[1]));
+
     if (currIdx === endIdx) {
       foundPath = true;
       break;
     }
 
-    const [cr, cc] = fromLinearIndex(currIdx, cols);
     const newlyOpened: { idx: number; cost: NodeCostInfo }[] = [];
 
     for (const [dr, dc] of DIRS) {
@@ -440,19 +465,32 @@ export function runPathfindingAlgorithm(params: {
     });
   }
 
+  const elapsedMs = performance.now() - t0;
   const exploredCount = steps.filter(
     (s) =>
       s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
   ).length;
+  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
+  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
+  const efficiencyPct =
+    exploredCount > 0
+      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
+      : 0;
 
   return {
+    algorithm,
     steps,
     pathIndices,
     foundPath,
     exploredCount,
     totalOpenedCount: openedSet.size,
-    pathLength: foundPath ? Math.max(0, pathIndices.length - 1) : 0,
-    computeTimeMs: Number((performance.now() - t0).toFixed(2)),
+    remainingOpenCount,
+    pathLength,
+    wallCount: walls.size,
+    efficiencyPct,
+    computeTimeMs: Number(elapsedMs.toFixed(3)),
+    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
+    convergenceTrace,
   };
 }
 
@@ -483,6 +521,7 @@ function runDfs(params: {
   const depthArr = new Int32Array(totalCells).fill(0);
   const stack: number[] = [startIdx];
   const steps: AnimationStep[] = [];
+  const convergenceTrace: number[] = [];
   const openedSet = new Set<number>();
   let foundPath = false;
   let visitCounter = 0;
@@ -499,12 +538,14 @@ function runDfs(params: {
     if (visited[currIdx]) continue;
     visited[currIdx] = 1;
 
+    const [cr, cc] = fromLinearIndex(currIdx, cols);
+    convergenceTrace.push(manhattan(cr, cc, endPos[0], endPos[1]));
+
     if (currIdx === endIdx) {
       foundPath = true;
       break;
     }
 
-    const [cr, cc] = fromLinearIndex(currIdx, cols);
     const newlyOpened: { idx: number; cost: NodeCostInfo }[] = [];
 
     for (let i = DIRS.length - 1; i >= 0; i--) {
@@ -572,19 +613,32 @@ function runDfs(params: {
     });
   }
 
+  const elapsedMs = performance.now() - t0;
   const exploredCount = steps.filter(
     (s) =>
       s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
   ).length;
+  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
+  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
+  const efficiencyPct =
+    exploredCount > 0
+      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
+      : 0;
 
   return {
+    algorithm: 'dfs',
     steps,
     pathIndices,
     foundPath,
     exploredCount,
     totalOpenedCount: openedSet.size,
-    pathLength: foundPath ? Math.max(0, pathIndices.length - 1) : 0,
-    computeTimeMs: Number((performance.now() - t0).toFixed(2)),
+    remainingOpenCount,
+    pathLength,
+    wallCount: walls.size,
+    efficiencyPct,
+    computeTimeMs: Number(elapsedMs.toFixed(3)),
+    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
+    convergenceTrace,
   };
 }
 
@@ -625,6 +679,7 @@ function runBidirectionalBfs(params: {
   visitedB[endIdx] = 1;
 
   const steps: AnimationStep[] = [];
+  const convergenceTrace: number[] = [];
   const openedSet = new Set<number>();
   let meetIdx = -1;
   let visitCounter = 0;
@@ -672,6 +727,9 @@ function runBidirectionalBfs(params: {
     }
 
     if (currA !== startIdx && currA !== endIdx) visitCounter += 1;
+    convergenceTrace.push(
+      meetIdx !== -1 ? 0 : manhattan(ar, ac, endPos[0], endPos[1]),
+    );
     steps.push({
       type: 'explore',
       nodeIdx: currA,
@@ -712,6 +770,9 @@ function runBidirectionalBfs(params: {
     }
 
     if (currB !== startIdx && currB !== endIdx) visitCounter += 1;
+    convergenceTrace.push(
+      meetIdx !== -1 ? 0 : manhattan(br, bc, startPos[0], startPos[1]),
+    );
     steps.push({
       type: 'explore',
       nodeIdx: currB,
@@ -767,20 +828,69 @@ function runBidirectionalBfs(params: {
     });
   }
 
+  const elapsedMs = performance.now() - t0;
   const exploredCount = steps.filter(
     (s) =>
       s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
   ).length;
+  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
+  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
+  const efficiencyPct =
+    exploredCount > 0
+      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
+      : 0;
 
   return {
+    algorithm: 'bidirectional',
     steps,
     pathIndices,
     foundPath,
     exploredCount,
     totalOpenedCount: openedSet.size,
-    pathLength: foundPath ? Math.max(0, pathIndices.length - 1) : 0,
-    computeTimeMs: Number((performance.now() - t0).toFixed(2)),
+    remainingOpenCount,
+    pathLength,
+    wallCount: walls.size,
+    efficiencyPct,
+    computeTimeMs: Number(elapsedMs.toFixed(3)),
+    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
+    convergenceTrace,
   };
+}
+
+/**
+ * Runs all 6 algorithms across the exact same board layout & walls for direct ECharts comparison.
+ * Performs 5 warm-up + measurement iterations per algorithm for stable sub-millisecond timing.
+ */
+export function runAllAlgorithmsBenchmark(params: {
+  rows: number;
+  cols: number;
+  startPos: [number, number];
+  endPos: [number, number];
+  walls: ReadonlySet<number>;
+}): Record<AlgorithmId, PathfindingResult> {
+  const results = {} as Record<AlgorithmId, PathfindingResult>;
+  const iterations = 5;
+
+  for (const algo of ALGORITHMS) {
+    let lastRes: PathfindingResult | null = null;
+    const tStart = performance.now();
+    for (let k = 0; k < iterations; k++) {
+      lastRes = runPathfindingAlgorithm({
+        ...params,
+        algorithm: algo.id,
+      });
+    }
+    const avgMs = (performance.now() - tStart) / iterations;
+    if (lastRes) {
+      results[algo.id] = {
+        ...lastRes,
+        computeTimeMs: Number(avgMs.toFixed(3)),
+        computeTimeUs: Math.max(1, Math.round(avgMs * 1000)),
+      };
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -827,7 +937,6 @@ export function generateRecursiveDivisionMaze(
     }
   };
 
-  // Outer border frame
   for (let r = 0; r < rows; r++) {
     addWallSafe(r, 0);
     addWallSafe(r, cols - 1);
@@ -901,7 +1010,6 @@ export function generateRecursiveDivisionMaze(
 
   divide(1, rows - 2, 1, cols - 2);
 
-  // Ensure start and end have at least one open neighbor
   for (const [posR, posC] of [startPos, endPos]) {
     walls.delete(toLinearIndex(posR, posC, cols));
     for (const [dr, dc] of DIRS) {

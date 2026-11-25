@@ -15,9 +15,11 @@ import {
   ALGORITHMS,
   type AnimationStep,
   type NodeCostInfo,
+  type PathfindingResult,
   generateRandomWalls,
   generateRecursiveDivisionMaze,
   generateSpiralWalls,
+  runAllAlgorithmsBenchmark,
   runPathfindingAlgorithm,
   toLinearIndex,
 } from '../../utils/pathfinding';
@@ -36,7 +38,8 @@ import {
   type ThemeId,
 } from '../Board/type';
 
-import Grid3F, { TILE_STEP } from './Grid3F';
+import BenchmarkDrawer from './BenchmarkDrawer';
+import Grid3F, { type ComparisonPathOverlay, TILE_STEP } from './Grid3F';
 
 interface GridPreset {
   id: string;
@@ -131,11 +134,22 @@ const Board3F: React.FC = () => {
   const [isBoardDragging, setIsBoardDragging] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
 
-  // Synchronous playback state refs (prevents React 19 async updater race conditions)
+  // Target Reached Coin-Collect Celebration Counter
+  const [celebrationTrigger, setCelebrationTrigger] = useState<number>(0);
+
+  // Apache ECharts Benchmark & 3D Multi-Path Comparison States
+  const [isBenchmarkOpen, setIsBenchmarkOpen] = useState<boolean>(false);
+  const [showAllPaths3D, setShowAllPaths3D] = useState<boolean>(false);
+  const [benchmarkResults, setBenchmarkResults] = useState<
+    Partial<Record<AlgorithmId, PathfindingResult>>
+  >({});
+
+  // Synchronous playback state refs
   const stepsRef = useRef<AnimationStep[]>([]);
   const fullPathIndicesRef = useRef<number[]>([]);
   const stepCursorRef = useRef<number>(0);
   const foundPathRef = useRef<boolean>(false);
+  const activeRunResultRef = useRef<PathfindingResult | null>(null);
   const visualStatesRef = useRef<Map<number, TBoardNodeState>>(new Map());
   const nodeCostsRef = useRef<Map<number, NodeCostInfo>>(new Map());
   const activePathRef = useRef<number[]>([]);
@@ -146,12 +160,14 @@ const Board3F: React.FC = () => {
     exploredCount: number;
     pathLength: number;
     computeTimeMs: number;
+    computeTimeUs: number;
     foundPath: boolean | null;
   }>({
     openCount: 0,
     exploredCount: 0,
     pathLength: 0,
     computeTimeMs: 0,
+    computeTimeUs: 0,
     foundPath: null,
   });
 
@@ -161,23 +177,44 @@ const Board3F: React.FC = () => {
     [algorithm],
   );
 
+  // Build 3D multi-algorithm comparison path overlays when showAllPaths3D is active
+  const comparisonPaths = useMemo<ComparisonPathOverlay[]>(() => {
+    if (!showAllPaths3D) return [];
+    const list: ComparisonPathOverlay[] = [];
+    for (const meta of ALGORITHMS) {
+      const res = benchmarkResults[meta.id];
+      if (res && res.foundPath && res.pathIndices.length >= 2) {
+        list.push({
+          algorithm: meta.id,
+          shortName: meta.shortName,
+          color: meta.color,
+          pathIndices: res.pathIndices,
+        });
+      }
+    }
+    return list;
+  }, [showAllPaths3D, benchmarkResults]);
+
   // Clear exploration & path states (keeps walls intact)
   const clearPathOverlay = useCallback((playSfx = false) => {
     stepsRef.current = [];
     fullPathIndicesRef.current = [];
     stepCursorRef.current = 0;
+    activeRunResultRef.current = null;
     visualStatesRef.current = new Map();
     nodeCostsRef.current = new Map();
     activePathRef.current = [];
     setVisualStates(new Map());
     setNodeCosts(new Map());
     setTrackedPath([]);
+    setShowAllPaths3D(false);
     setRunStatus('idle');
     setMetrics({
       openCount: 0,
       exploredCount: 0,
       pathLength: 0,
       computeTimeMs: 0,
+      computeTimeUs: 0,
       foundPath: null,
     });
     if (playSfx) {
@@ -204,7 +241,6 @@ const Board3F: React.FC = () => {
         if (!step) continue;
         latestStep = step;
 
-        // 1. Mark newly discovered frontier neighbors as Open and store their g/h/f costs
         for (const opened of step.openedNodes) {
           if (opened.idx === startIdx || opened.idx === endIdx) continue;
           const existing = vMap.get(opened.idx);
@@ -218,7 +254,6 @@ const Board3F: React.FC = () => {
           }
         }
 
-        // 2. Transition evaluated or path node
         if (step.nodeIdx !== startIdx && step.nodeIdx !== endIdx) {
           vMap.set(step.nodeIdx, step.state);
           if (step.nodeCost) {
@@ -230,7 +265,6 @@ const Board3F: React.FC = () => {
           }
         }
 
-        // 3. Extend tracked path step-by-step along the route
         if (step.type === 'path') {
           if (activePathRef.current.length === 0) {
             activePathRef.current = [startIdx];
@@ -241,7 +275,6 @@ const Board3F: React.FC = () => {
 
       stepCursorRef.current = toCursor;
 
-      // Connect final segment into Target once all path steps have finished
       if (
         toCursor >= steps.length &&
         foundPathRef.current &&
@@ -256,7 +289,6 @@ const Board3F: React.FC = () => {
         }
       }
 
-      // Play audio feedback for the latest processed step
       if (playAudio && latestStep) {
         if (latestStep.type === 'path') {
           const totalPathSteps = Math.max(
@@ -275,7 +307,6 @@ const Board3F: React.FC = () => {
         }
       }
 
-      // Compute live counts of Open, Explored, and Path nodes
       let openCnt = 0;
       let exploredCnt = 0;
       let pathCnt = 0;
@@ -289,7 +320,6 @@ const Board3F: React.FC = () => {
         else if (st === BoardNodeState.Path) pathCnt += 1;
       });
 
-      // Commit immutable clones to React state
       setVisualStates(new Map(vMap));
       setNodeCosts(new Map(cMap));
       setTrackedPath(
@@ -313,9 +343,49 @@ const Board3F: React.FC = () => {
       if (isComplete) {
         setRunStatus('finished');
         soundEngine.playFinished(foundPathRef.current);
+
+        // Trigger the Coin-Collect Donut Jump & Green Target Glow Celebration!
+        if (foundPathRef.current) {
+          setCelebrationTrigger((c) => c + 1);
+        }
+
+        // Record this run into the ECharts Benchmark store
+        const finishedRes = activeRunResultRef.current;
+        if (finishedRes) {
+          setBenchmarkResults((prev) => ({
+            ...prev,
+            [finishedRes.algorithm]: finishedRes,
+          }));
+        }
       }
     },
     [startPos, endPos, cols],
+  );
+
+  // Instant-preview a specific PathfindingResult on the 3D board
+  const displayResultInstantly = useCallback(
+    (result: PathfindingResult) => {
+      stepsRef.current = result.steps;
+      fullPathIndicesRef.current = result.pathIndices;
+      foundPathRef.current = result.foundPath;
+      activeRunResultRef.current = result;
+      stepCursorRef.current = 0;
+      visualStatesRef.current = new Map();
+      nodeCostsRef.current = new Map();
+      activePathRef.current = [];
+
+      setMetrics({
+        openCount: 0,
+        exploredCount: 0,
+        pathLength: 0,
+        computeTimeMs: result.computeTimeMs,
+        computeTimeUs: result.computeTimeUs,
+        foundPath: result.foundPath,
+      });
+
+      applyStepsUpTo(result.steps.length, false);
+    },
+    [applyStepsUpTo],
   );
 
   // Start or Restart the pathfinding visualization
@@ -332,6 +402,7 @@ const Board3F: React.FC = () => {
     stepsRef.current = result.steps;
     fullPathIndicesRef.current = result.pathIndices;
     foundPathRef.current = result.foundPath;
+    activeRunResultRef.current = result;
     stepCursorRef.current = 0;
     visualStatesRef.current = new Map();
     nodeCostsRef.current = new Map();
@@ -345,6 +416,7 @@ const Board3F: React.FC = () => {
       exploredCount: 0,
       pathLength: 0,
       computeTimeMs: result.computeTimeMs,
+      computeTimeUs: result.computeTimeUs,
       foundPath: null,
     });
 
@@ -356,6 +428,58 @@ const Board3F: React.FC = () => {
     soundEngine.playStart();
     setRunStatus('running');
   }, [rows, cols, startPos, endPos, walls, algorithm, speed, applyStepsUpTo]);
+
+  // Run all 6 algorithms across the current board & open the ECharts Benchmark Drawer
+  const handleRunAllBenchmark = useCallback(() => {
+    const allResults = runAllAlgorithmsBenchmark({
+      rows,
+      cols,
+      startPos,
+      endPos,
+      walls,
+    });
+    setBenchmarkResults(allResults);
+    setIsBenchmarkOpen(true);
+
+    const activeRes = allResults[algorithm] ?? allResults.astar;
+    if (activeRes) {
+      displayResultInstantly(activeRes);
+    }
+  }, [rows, cols, startPos, endPos, walls, algorithm, displayResultInstantly]);
+
+  // Preview any algorithm from the Benchmark Drawer on the 3D board
+  const handlePreviewAlgorithm = useCallback(
+    (algoId: AlgorithmId) => {
+      setAlgorithm(algoId);
+      const cached = benchmarkResults[algoId];
+      if (cached) {
+        displayResultInstantly(cached);
+      } else {
+        const computed = runPathfindingAlgorithm({
+          rows,
+          cols,
+          startPos,
+          endPos,
+          walls,
+          algorithm: algoId,
+        });
+        setBenchmarkResults((prev) => ({
+          ...prev,
+          [algoId]: computed,
+        }));
+        displayResultInstantly(computed);
+      }
+    },
+    [
+      benchmarkResults,
+      displayResultInstantly,
+      rows,
+      cols,
+      startPos,
+      endPos,
+      walls,
+    ],
+  );
 
   // Primary Start / Stop / Resume / Restart button handler
   const handlePrimaryAction = useCallback(() => {
@@ -384,6 +508,7 @@ const Board3F: React.FC = () => {
       stepsRef.current = result.steps;
       fullPathIndicesRef.current = result.pathIndices;
       foundPathRef.current = result.foundPath;
+      activeRunResultRef.current = result;
       stepCursorRef.current = 0;
       visualStatesRef.current = new Map();
       nodeCostsRef.current = new Map();
@@ -397,6 +522,7 @@ const Board3F: React.FC = () => {
         exploredCount: 0,
         pathLength: 0,
         computeTimeMs: result.computeTimeMs,
+        computeTimeUs: result.computeTimeUs,
         foundPath: null,
       });
       setRunStatus('paused');
@@ -464,6 +590,7 @@ const Board3F: React.FC = () => {
     setStartPos(newStart);
     setEndPos(newEnd);
     setWalls(new Set());
+    setBenchmarkResults({});
     clearPathOverlay(true);
   };
 
@@ -493,6 +620,7 @@ const Board3F: React.FC = () => {
           }
         }
         if (changed) {
+          setBenchmarkResults({});
           if (mode === 'add') {
             soundEngine.playWallDraw(next.size);
           } else {
@@ -513,6 +641,7 @@ const Board3F: React.FC = () => {
         clearPathOverlay(false);
       }
       setStartPos(pos);
+      setBenchmarkResults({});
       soundEngine.playNodeMove(true);
     },
     [runStatus, clearPathOverlay],
@@ -525,6 +654,7 @@ const Board3F: React.FC = () => {
         clearPathOverlay(false);
       }
       setEndPos(pos);
+      setBenchmarkResults({});
       soundEngine.playNodeMove(false);
     },
     [runStatus, clearPathOverlay],
@@ -542,18 +672,29 @@ const Board3F: React.FC = () => {
       generated = generateRandomWalls(rows, cols, startPos, endPos);
     }
     setWalls(generated);
+    setBenchmarkResults({});
     soundEngine.playStart();
   };
 
   const handleClearAllWalls = () => {
     clearPathOverlay(false);
     setWalls(new Set());
+    setBenchmarkResults({});
     soundEngine.playReset();
   };
 
   const handleToggleMute = () => {
     const muted = soundEngine.toggleMute();
     setIsMuted(muted);
+  };
+
+  // Toggle ECharts Benchmark Drawer (auto-runs all 6 algorithms if empty so charts are ready)
+  const handleToggleBenchmarkDrawer = () => {
+    if (!isBenchmarkOpen && Object.keys(benchmarkResults).length === 0) {
+      handleRunAllBenchmark();
+    } else {
+      setIsBenchmarkOpen((o) => !o);
+    }
   };
 
   // Suppress browser context menu on right-click inside the visualizer
@@ -574,6 +715,8 @@ const Board3F: React.FC = () => {
   const activePillClass = theme.isDark
     ? 'bg-blue-600 text-white shadow-sm'
     : 'bg-stone-800 text-stone-50 shadow-sm';
+
+  const benchmarkCount = Object.keys(benchmarkResults).length;
 
   return (
     <div
@@ -610,28 +753,37 @@ const Board3F: React.FC = () => {
                   type='button'
                   onClick={() => {
                     setAlgorithm(algo.id);
-                    if (runStatus === 'finished' || runStatus === 'paused') {
+                    if (benchmarkResults[algo.id] && isBenchmarkOpen) {
+                      handlePreviewAlgorithm(algo.id);
+                    } else if (
+                      runStatus === 'finished' ||
+                      runStatus === 'paused'
+                    ) {
                       clearPathOverlay(true);
                     }
                   }}
                   disabled={runStatus === 'running'}
                   title={algo.description}
-                  className={`cursor-pointer rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
                     isSelected
                       ? activePillClass
                       : 'opacity-75 hover:opacity-100'
                   }`}
                 >
-                  {algo.shortName}
+                  <span
+                    className='inline-block h-2 w-2 rounded-full'
+                    style={{ backgroundColor: algo.color }}
+                  />
+                  <span>{algo.shortName}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Center: Primary Playback Controls (Start / Stop / Resume / Restart / Clear) */}
+        {/* Center: Primary Playback Controls + Benchmark Button */}
         <div
-          className={`pointer-events-auto flex items-center gap-2 rounded-2xl border px-3 py-2 ${surfaceCardClass}`}
+          className={`pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 ${surfaceCardClass}`}
         >
           <button
             type='button'
@@ -673,6 +825,21 @@ const Board3F: React.FC = () => {
               ⏭ Step
             </button>
           )}
+
+          {/* Apache ECharts Benchmark Drawer Toggle */}
+          <button
+            type='button'
+            disabled={runStatus === 'running'}
+            onClick={handleToggleBenchmarkDrawer}
+            className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
+              isBenchmarkOpen
+                ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-sm'
+                : subtleBtnClass
+            }`}
+            title='Open Apache ECharts Algorithm Benchmark & 3D Path Comparison'
+          >
+            📊 Benchmark {benchmarkCount > 0 ? `(${benchmarkCount}/6)` : 'All'}
+          </button>
 
           <button
             type='button'
@@ -759,7 +926,10 @@ const Board3F: React.FC = () => {
         <div
           className={`pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl border px-3 py-1.5 text-xs ${surfaceCardClass}`}
         >
-          <span className='rounded-md bg-blue-500/15 px-2 py-0.5 text-[11px] font-bold text-blue-600 dark:text-blue-300'>
+          <span
+            className='rounded-md px-2 py-0.5 text-[11px] font-bold text-white'
+            style={{ backgroundColor: currentAlgoMeta.color }}
+          >
             {currentAlgoMeta.name} • {currentAlgoMeta.badge}
           </span>
           <span className='hidden text-[11px] opacity-75 xl:inline'>
@@ -768,7 +938,8 @@ const Board3F: React.FC = () => {
 
           {metrics.foundPath === true && (
             <span className='rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300'>
-              ✓ Route Complete ({metrics.pathLength} steps)
+              ✓ Target Reached! ({metrics.pathLength} steps •{' '}
+              {metrics.computeTimeUs} μs)
             </span>
           )}
           {metrics.foundPath === false && (
@@ -776,13 +947,27 @@ const Board3F: React.FC = () => {
               ✕ Target Unreachable (Blocked by Walls)
             </span>
           )}
+
+          {showAllPaths3D && comparisonPaths.length > 1 && (
+            <div className='flex items-center gap-1.5 rounded-lg bg-purple-500/15 px-2 py-0.5 text-[11px] font-bold text-purple-600 dark:text-purple-300'>
+              <span>🛣️ 3D Paths:</span>
+              {comparisonPaths.map((cp) => (
+                <span key={cp.algorithm} className='flex items-center gap-1'>
+                  <span
+                    className='inline-block h-2 w-2 rounded-full'
+                    style={{ backgroundColor: cp.color }}
+                  />
+                  <span>{cp.shortName}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Node Numbers Mode + Quick Obstacles + Camera + Theme */}
         <div
           className={`pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs ${surfaceCardClass}`}
         >
-          {/* Node Numbers Overlay Selector */}
           <span className='text-[11px] font-semibold opacity-60'>Numbers:</span>
           {LABEL_MODES.map((m) => (
             <button
@@ -801,7 +986,6 @@ const Board3F: React.FC = () => {
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
-          {/* Left-click brush mode toggle */}
           <button
             type='button'
             onClick={() =>
@@ -819,7 +1003,6 @@ const Board3F: React.FC = () => {
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
-          {/* Maze Presets */}
           <span className='text-[11px] font-semibold opacity-60'>Presets:</span>
           <button
             type='button'
@@ -848,7 +1031,6 @@ const Board3F: React.FC = () => {
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
-          {/* Camera Angle & Free Orbit */}
           <button
             type='button'
             onClick={() =>
@@ -873,7 +1055,6 @@ const Board3F: React.FC = () => {
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
-          {/* Theme Palette Switcher */}
           {(
             ['motorways-day', 'motorways-night', 'classic-indigo'] as const
           ).map((tId) => (
@@ -954,6 +1135,9 @@ const Board3F: React.FC = () => {
             visualStates={visualStates}
             nodeCosts={nodeCosts}
             trackedPath={trackedPath}
+            comparisonPaths={comparisonPaths}
+            isTargetReached={metrics.foundPath === true}
+            celebrationTrigger={celebrationTrigger}
             algorithm={algorithm}
             labelMode={labelMode}
             themeId={themeId}
@@ -966,6 +1150,22 @@ const Board3F: React.FC = () => {
           />
         </Canvas>
       </div>
+
+      {/* APACHE ECHARTS BENCHMARK & 3D PATH COMPARISON DRAWER */}
+      <BenchmarkDrawer
+        isOpen={isBenchmarkOpen}
+        onClose={() => setIsBenchmarkOpen(false)}
+        benchmarkResults={benchmarkResults}
+        activeAlgorithm={algorithm}
+        showAllPaths3D={showAllPaths3D}
+        onToggleShowAllPaths3D={() => setShowAllPaths3D((v) => !v)}
+        onRunAllBenchmark={handleRunAllBenchmark}
+        onPreviewAlgorithm={handlePreviewAlgorithm}
+        rows={rows}
+        cols={cols}
+        wallCount={walls.size}
+        theme={theme}
+      />
 
       {/* BOTTOM HUD: Color Legend & Live Metrics + Controls Hint */}
       <footer className='pointer-events-none z-10 flex w-full flex-wrap items-center justify-between gap-2 px-4 pb-3.5'>
@@ -1030,7 +1230,7 @@ const Board3F: React.FC = () => {
           </div>
         </div>
 
-        {/* Interaction Tip & Compute Time */}
+        {/* Interaction Tip & High-Precision Compute Time */}
         <div
           className={`pointer-events-auto flex items-center gap-3 rounded-2xl border px-3.5 py-2 text-[11px] ${surfaceCardClass}`}
         >
@@ -1042,7 +1242,8 @@ const Board3F: React.FC = () => {
           </span>
           <span className='h-3.5 w-px bg-current opacity-20' />
           <span className='font-mono font-semibold'>
-            {rows * cols} GPU Nodes • {metrics.computeTimeMs}ms
+            {rows * cols} GPU Nodes • {metrics.computeTimeUs} μs (
+            {metrics.computeTimeMs} ms)
           </span>
         </div>
       </footer>

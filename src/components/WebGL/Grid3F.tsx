@@ -17,6 +17,9 @@ import {
   type InstancedMesh,
   type Material,
   MathUtils,
+  type Mesh,
+  type MeshBasicMaterial,
+  type MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
   Vector3,
@@ -49,6 +52,13 @@ const TILE_SIZE = 0.91;
 const TILE_RADIUS = 0.11;
 const TILE_SMOOTHNESS = 3;
 
+export interface ComparisonPathOverlay {
+  algorithm: AlgorithmId;
+  shortName: string;
+  color: string;
+  pathIndices: readonly number[];
+}
+
 export interface Grid3FProps {
   rows: number;
   cols: number;
@@ -58,6 +68,9 @@ export interface Grid3FProps {
   visualStates: ReadonlyMap<number, TBoardNodeState>;
   nodeCosts: ReadonlyMap<number, NodeCostInfo>;
   trackedPath: readonly number[];
+  comparisonPaths?: readonly ComparisonPathOverlay[];
+  isTargetReached: boolean;
+  celebrationTrigger: number;
   algorithm: AlgorithmId;
   labelMode: NodeLabelMode;
   themeId: ThemeId;
@@ -75,6 +88,23 @@ type DragInteractionMode =
   | 'erase-wall'
   | 'move-start'
   | 'move-end';
+
+// Subtle lane offsets so multiple compared algorithm paths run parallel side-by-side like transit lines
+const ALGO_LANE_OFFSETS: Record<
+  AlgorithmId,
+  { dx: number; dz: number; dy: number }
+> = {
+  astar: { dx: 0, dz: 0, dy: 0.075 },
+  dijkstra: { dx: -0.14, dz: -0.14, dy: 0.055 },
+  bfs: { dx: 0.14, dz: -0.14, dy: 0.05 },
+  greedy: { dx: -0.14, dz: 0.14, dy: 0.065 },
+  bidirectional: { dx: 0.14, dz: 0.14, dy: 0.06 },
+  dfs: { dx: 0, dz: 0.21, dy: 0.045 },
+};
+
+const SPARKLE_ANGLES = [0, 1, 2, 3, 4, 5].map(
+  (i) => (i * Math.PI * 2) / 6,
+);
 
 function cellToWorldXZ(
   row: number,
@@ -132,7 +162,6 @@ function getNodeLabelTexture(params: {
     ctx.clearRect(0, 0, 128, 128);
 
     if (isPathBadge) {
-      // Highway route shield badge so step number sits cleanly above the white road line
       ctx.fillStyle = '#1e222d';
       ctx.beginPath();
       ctx.roundRect(22, 34, 84, 60, 18);
@@ -202,6 +231,9 @@ const Grid3F: React.FC<Grid3FProps> = ({
   visualStates,
   nodeCosts,
   trackedPath,
+  comparisonPaths,
+  isTargetReached,
+  celebrationTrigger,
   algorithm,
   labelMode,
   themeId,
@@ -219,6 +251,27 @@ const Grid3F: React.FC<Grid3FProps> = ({
   const colorAttrRef = useRef<InstancedBufferAttribute | null>(null);
   const startBeaconRef = useRef<Group | null>(null);
   const endBeaconRef = useRef<Group | null>(null);
+  const endDonutMeshRef = useRef<Mesh | null>(null);
+  const endDonutMatRef = useRef<MeshStandardMaterial | null>(null);
+
+  // Target Reached celebration shockwave & coin-sparkle refs
+  const shockwave1Ref = useRef<Mesh | null>(null);
+  const shockwave1MatRef = useRef<MeshBasicMaterial | null>(null);
+  const shockwave2Ref = useRef<Mesh | null>(null);
+  const shockwave2MatRef = useRef<MeshBasicMaterial | null>(null);
+  const sparklesGroupRef = useRef<Group | null>(null);
+  const sparkleMeshRefs = useRef<(Mesh | null)[]>([]);
+
+  // Coin-collect celebration state machine
+  const celebrationStateRef = useRef<{
+    active: boolean;
+    elapsed: number;
+    spinAngle: number;
+  }>({
+    active: false,
+    elapsed: 0,
+    spinAngle: 0,
+  });
 
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const dragModeRef = useRef<DragInteractionMode>(null);
@@ -234,6 +287,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
     visualStates,
     theme,
     hoveredIdx,
+    isTargetReached,
   });
 
   useLayoutEffect(() => {
@@ -246,12 +300,37 @@ const Grid3F: React.FC<Grid3FProps> = ({
       visualStates,
       theme,
       hoveredIdx,
+      isTargetReached,
     };
   });
+
+  // Trigger the "Coin Collected" Donut Jump & Emerald Shockwave when celebrationTrigger increments
+  useEffect(() => {
+    if (celebrationTrigger <= 0) return;
+
+    celebrationStateRef.current.active = true;
+    celebrationStateRef.current.elapsed = 0;
+
+    // Give the Green Target tile a celebratory bounce impulse!
+    const anim = animStateRef.current;
+    const live = latestPropsRef.current;
+    if (anim) {
+      const endIdx = toLinearIndex(
+        live.endPos[0],
+        live.endPos[1],
+        live.cols,
+      );
+      if (endIdx >= 0 && endIdx < anim.count) {
+        anim.velHeight[endIdx] = 7.2;
+        anim.velScaleXZ[endIdx] = 2.8;
+      }
+    }
+  }, [celebrationTrigger]);
 
   // Reusable Three.js math scratch objects
   const dummy = useMemo(() => new Object3D(), []);
   const targetColorScratch = useMemo(() => new Color(), []);
+  const glowColorScratch = useMemo(() => new Color(), []);
 
   // Shared geometries
   const tileGeometry = useMemo(
@@ -266,10 +345,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
     [],
   );
 
-  const labelPlaneGeometry = useMemo(
-    () => new PlaneGeometry(0.8, 0.8),
-    [],
-  );
+  const labelPlaneGeometry = useMemo(() => new PlaneGeometry(0.8, 0.8), []);
 
   useEffect(() => {
     return () => {
@@ -400,7 +476,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
     }
   };
 
-  // GPU Frame Loop: updates instanceMatrix and instanceColor directly
+  // GPU Frame Loop: updates instanceMatrix, instanceColor, and Target Reached coin celebration
   useFrame((state, rawDelta) => {
     const mesh = meshRef.current;
     const anim = animStateRef.current;
@@ -409,12 +485,22 @@ const Grid3F: React.FC<Grid3FProps> = ({
     if (!mesh || !anim || anim.count !== total) return;
 
     const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.getElapsedTime();
     const startIdx = toLinearIndex(
       live.startPos[0],
       live.startPos[1],
       live.cols,
     );
     const endIdx = toLinearIndex(live.endPos[0], live.endPos[1], live.cols);
+
+    // Advance coin celebration timer
+    const celeb = celebrationStateRef.current;
+    if (celeb.active) {
+      celeb.elapsed += dt;
+      if (celeb.elapsed > 2.4) {
+        celeb.active = false;
+      }
+    }
 
     let matrixDirty = false;
     let colorDirty = false;
@@ -428,7 +514,6 @@ const Grid3F: React.FC<Grid3FProps> = ({
       for (let c = 0; c < live.cols; c++) {
         const idx = toLinearIndex(r, c, live.cols);
 
-        // Priority order: Start -> End -> Wall -> VisualState (Path / Explored / Open) -> Default
         let nodeState: TBoardNodeState = BoardNodeState.Default;
         if (idx === startIdx) {
           nodeState = BoardNodeState.Start;
@@ -446,7 +531,6 @@ const Grid3F: React.FC<Grid3FProps> = ({
         const code = getStateCode(nodeState);
         const prevCode = anim.prevStateCode[idx];
 
-        // Trigger elastic pop impulse when node transitions state
         if (code !== prevCode) {
           anim.prevStateCode[idx] = code;
           if (code === 1 || code === 2) {
@@ -478,8 +562,17 @@ const Grid3F: React.FC<Grid3FProps> = ({
         if (isHovered && nodeState === BoardNodeState.Default) {
           targetH += 0.08;
         }
+        // Subtle elevated breathing height on the Green Target tile when reached
+        if (idx === endIdx && live.isTargetReached) {
+          targetH += 0.08 + Math.sin(t * 6) * 0.03;
+        }
 
-        const targetXZ = isHovered ? 1.04 : 1.0;
+        const targetXZ =
+          idx === endIdx && celeb.active
+            ? 1.0 + Math.sin(Math.min(1, celeb.elapsed / 0.5) * Math.PI) * 0.14
+            : isHovered
+              ? 1.04
+              : 1.0;
 
         const currH = anim.currHeight[idx];
         const velH = anim.velHeight[idx];
@@ -491,7 +584,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
         const velXZ = anim.velScaleXZ[idx];
         const forceXZ = (targetXZ - currXZ) * stiffness - velXZ * damping;
         const nextVelXZ = velXZ + forceXZ * dt;
-        const nextXZ = MathUtils.clamp(currXZ + nextVelXZ * dt, 0.8, 1.22);
+        const nextXZ = MathUtils.clamp(currXZ + nextVelXZ * dt, 0.8, 1.28);
 
         if (
           Math.abs(nextH - currH) > 0.0004 ||
@@ -517,6 +610,17 @@ const Grid3F: React.FC<Grid3FProps> = ({
             ? live.theme.hoverHex
             : live.theme.nodes[nodeState];
         targetColorScratch.set(hex);
+
+        // If this is the Green Target node and the path reached it, pulse HDR emerald-gold glow!
+        if (idx === endIdx && live.isTargetReached) {
+          const burstBoost = celeb.active
+            ? Math.max(0, 1 - celeb.elapsed / 1.4) * 1.45
+            : 0;
+          const pulseBoost = 1.25 + Math.sin(t * 6.5) * 0.32 + burstBoost;
+          targetColorScratch.r *= pulseBoost * 0.85;
+          targetColorScratch.g *= pulseBoost * 1.35;
+          targetColorScratch.b *= pulseBoost * 0.95;
+        }
 
         const rOff = idx * 3;
         const cr = anim.currRGB[rOff];
@@ -550,8 +654,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
       colorAttr.needsUpdate = true;
     }
 
-    // Animate floating 3D beacons above Start and Target nodes
-    const t = state.clock.getElapsedTime();
+    // Animate floating 3D Start Beacon
     if (startBeaconRef.current) {
       const [sx, sz] = cellToWorldXZ(
         live.startPos[0],
@@ -566,19 +669,136 @@ const Grid3F: React.FC<Grid3FProps> = ({
       );
       startBeaconRef.current.rotation.y = t * 1.4;
     }
+
+    // Animate Target Donut Ring ("Coin Collected" Jump, Hyper-Spin & Radiant Glow!)
+    const [ex, ez] = cellToWorldXZ(
+      live.endPos[0],
+      live.endPos[1],
+      live.rows,
+      live.cols,
+    );
+
     if (endBeaconRef.current) {
-      const [ex, ez] = cellToWorldXZ(
-        live.endPos[0],
-        live.endPos[1],
-        live.rows,
-        live.cols,
-      );
-      endBeaconRef.current.position.set(
-        ex,
-        0.72 + Math.cos(t * 3.2) * 0.07,
-        ez,
-      );
-      endBeaconRef.current.rotation.y = -t * 1.4;
+      let jumpY = 0;
+      let spinSpeed = -1.4;
+      let scaleBoost = 1.0;
+      let tiltX = 0;
+
+      if (celeb.active) {
+        const el = celeb.elapsed;
+        // Double-bounce Mario/Sonic coin jump arc!
+        if (el < 0.72) {
+          const phase = el / 0.72;
+          jumpY = Math.sin(phase * Math.PI) * 1.65;
+          scaleBoost = 1 + Math.sin(phase * Math.PI) * 0.42;
+          tiltX = Math.sin(phase * Math.PI * 2) * 0.38;
+        } else if (el < 1.16) {
+          const phase = (el - 0.72) / 0.44;
+          jumpY = Math.sin(phase * Math.PI) * 0.58;
+          scaleBoost = 1 + Math.sin(phase * Math.PI) * 0.18;
+          tiltX = Math.sin(phase * Math.PI) * 0.15;
+        } else if (el < 1.45) {
+          const phase = (el - 1.16) / 0.29;
+          jumpY = Math.sin(phase * Math.PI) * 0.18;
+        }
+
+        // High-speed coin spin that decays smoothly back to idle speed
+        const decay = Math.max(0, 1 - el / 1.8);
+        spinSpeed = -1.4 - decay * decay * 28.0;
+      } else if (live.isTargetReached) {
+        // Joyful elevated hover & brisk spin while target is in reached state
+        jumpY = 0.12 + Math.sin(t * 5.2) * 0.09;
+        spinSpeed = -3.6;
+        scaleBoost = 1.08 + Math.sin(t * 5.2) * 0.05;
+      } else {
+        jumpY = Math.cos(t * 3.2) * 0.07;
+      }
+
+      celeb.spinAngle += spinSpeed * dt;
+      endBeaconRef.current.position.set(ex, 0.72 + jumpY, ez);
+      endBeaconRef.current.rotation.set(tiltX, celeb.spinAngle, 0);
+      endBeaconRef.current.scale.setScalar(scaleBoost);
+    }
+
+    // Update Donut Ring Material Emissive Glow
+    if (endDonutMatRef.current) {
+      if (celeb.active) {
+        const glowDecay = Math.max(0, 1 - celeb.elapsed / 1.6);
+        // Blend between coin gold and emerald green during the jump
+        glowColorScratch
+          .set(live.theme.nodes[BoardNodeState.End])
+          .lerp(new Color('#ffe066'), glowDecay * 0.65);
+        endDonutMatRef.current.emissive.copy(glowColorScratch);
+        endDonutMatRef.current.emissiveIntensity = 1.6 + glowDecay * 3.4;
+      } else if (live.isTargetReached) {
+        endDonutMatRef.current.emissive.set(
+          live.theme.nodes[BoardNodeState.End],
+        );
+        endDonutMatRef.current.emissiveIntensity =
+          1.45 + Math.sin(t * 6.0) * 0.55;
+      } else {
+        endDonutMatRef.current.emissive.set(
+          live.theme.nodes[BoardNodeState.End],
+        );
+        endDonutMatRef.current.emissiveIntensity = 0.65;
+      }
+    }
+
+    // Animate Dual Expanding Emerald-Gold Shockwave Rings around Target
+    if (shockwave1Ref.current && shockwave1MatRef.current) {
+      if (celeb.active && celeb.elapsed < 1.35) {
+        const p1 = celeb.elapsed / 1.35;
+        const easeOut = 1 - Math.pow(1 - p1, 3);
+        const radiusScale = 0.35 + easeOut * 2.55;
+        shockwave1Ref.current.visible = true;
+        shockwave1Ref.current.position.set(ex, 0.28, ez);
+        shockwave1Ref.current.scale.set(radiusScale, radiusScale, 1);
+        shockwave1MatRef.current.opacity = (1 - p1) * 0.9;
+      } else {
+        shockwave1Ref.current.visible = false;
+      }
+    }
+
+    if (shockwave2Ref.current && shockwave2MatRef.current) {
+      if (celeb.active && celeb.elapsed > 0.18 && celeb.elapsed < 1.65) {
+        const p2 = (celeb.elapsed - 0.18) / 1.47;
+        const easeOut = 1 - Math.pow(1 - p2, 3);
+        const radiusScale = 0.3 + easeOut * 3.1;
+        shockwave2Ref.current.visible = true;
+        shockwave2Ref.current.position.set(ex, 0.26, ez);
+        shockwave2Ref.current.scale.set(radiusScale, radiusScale, 1);
+        shockwave2MatRef.current.opacity = (1 - p2) * 0.75;
+      } else {
+        shockwave2Ref.current.visible = false;
+      }
+    }
+
+    // Animate 6 Coin-Collect Sparkle Diamonds bursting around the jumping Donut Ring
+    if (sparklesGroupRef.current) {
+      if (celeb.active && celeb.elapsed < 1.4) {
+        sparklesGroupRef.current.visible = true;
+        sparklesGroupRef.current.position.set(ex, 0.75, ez);
+        const p = celeb.elapsed / 1.4;
+        const radial = 0.22 + Math.sin(p * Math.PI * 0.85) * 0.95;
+        const verticalArc = Math.sin(p * Math.PI) * 1.45;
+        const sScale = Math.max(0.001, (1 - p) * 1.15);
+
+        SPARKLE_ANGLES.forEach((baseAngle, i) => {
+          const spMesh = sparkleMeshRefs.current[i];
+          if (!spMesh) return;
+          const angle = baseAngle + celeb.elapsed * 5.5;
+          const indivY = verticalArc + ((i % 2) * 0.22 - 0.1);
+          spMesh.position.set(
+            Math.cos(angle) * radial,
+            indivY,
+            Math.sin(angle) * radial,
+          );
+          spMesh.rotation.set(celeb.elapsed * 8, angle, celeb.elapsed * 6);
+          spMesh.scale.setScalar(sScale);
+        });
+      } else {
+        sparklesGroupRef.current.visible = false;
+      }
     }
   });
 
@@ -592,6 +812,44 @@ const Grid3F: React.FC<Grid3FProps> = ({
       return new Vector3(x, yLevel, z);
     });
   }, [trackedPath, rows, cols]);
+
+  // Multi-Algorithm 3D Path Comparison Ribbons (parallel transit-style lines)
+  const comparisonLineElements = useMemo(() => {
+    if (!comparisonPaths || comparisonPaths.length === 0) return null;
+    const baseY = NODE_TARGET_HEIGHT[BoardNodeState.Path];
+
+    return comparisonPaths
+      .filter((cp) => cp.pathIndices.length >= 2)
+      .map((cp) => {
+        const lane = ALGO_LANE_OFFSETS[cp.algorithm] ?? {
+          dx: 0,
+          dz: 0,
+          dy: 0.05,
+        };
+        const isCurrentAlgo = cp.algorithm === algorithm;
+        const pts = cp.pathIndices.map((idx, idxPos) => {
+          const [r, c] = fromLinearIndex(idx, cols);
+          const [x, z] = cellToWorldXZ(r, c, rows, cols);
+          // Converge cleanly at Start and Target centers, offset along intermediate tiles
+          const isEndpoint =
+            idxPos === 0 || idxPos === cp.pathIndices.length - 1;
+          return new Vector3(
+            x + (isEndpoint ? 0 : lane.dx),
+            baseY + lane.dy + (isCurrentAlgo ? 0.03 : 0),
+            z + (isEndpoint ? 0 : lane.dz),
+          );
+        });
+
+        return (
+          <Line
+            key={cp.algorithm}
+            points={pts}
+            color={cp.color}
+            lineWidth={isCurrentAlgo ? 5.5 : 3.5}
+          />
+        );
+      });
+  }, [comparisonPaths, algorithm, rows, cols]);
 
   // 3D Node Numbers / Cost Decals on top of Open, Explored, and Path blocks
   const nodeLabelMeshes = useMemo(() => {
@@ -631,7 +889,6 @@ const Grid3F: React.FC<Grid3FProps> = ({
           ? String(cost.pathOrder ?? cost.g)
           : String(cost.visitOrder ?? cost.g);
       } else {
-        // 'cost' mode
         if (isPath) {
           centerText = String(cost.pathOrder ?? cost.g);
         } else if (showCornerGH) {
@@ -657,7 +914,7 @@ const Grid3F: React.FC<Grid3FProps> = ({
       const [r, c] = fromLinearIndex(idx, cols);
       const [x, z] = cellToWorldXZ(r, c, rows, cols);
       const yPos = isPath
-        ? NODE_TARGET_HEIGHT[BoardNodeState.Path] + 0.065
+        ? NODE_TARGET_HEIGHT[BoardNodeState.Path] + 0.08
         : NODE_TARGET_HEIGHT[st] + 0.015;
 
       elements.push(
@@ -866,31 +1123,93 @@ const Grid3F: React.FC<Grid3FProps> = ({
             emissive={theme.nodes[BoardNodeState.Start]}
             emissiveIntensity={0.65}
             roughness={0.2}
+            toneMapped={false}
           />
         </mesh>
       </group>
 
-      {/* Floating 3D Target Marker Beacon */}
+      {/* Floating 3D Target Donut Ring Beacon (Jumps & Spins like a collected coin on completion!) */}
       <group ref={endBeaconRef}>
-        <mesh castShadow>
-          <torusGeometry args={[0.2, 0.065, 12, 24]} />
+        <mesh ref={endDonutMeshRef} castShadow>
+          <torusGeometry args={[0.22, 0.072, 16, 32]} />
           <meshStandardMaterial
+            ref={endDonutMatRef}
             color='#ffffff'
             emissive={theme.nodes[BoardNodeState.End]}
             emissiveIntensity={0.65}
-            roughness={0.2}
+            roughness={0.15}
+            metalness={0.2}
+            toneMapped={false}
           />
         </mesh>
       </group>
 
-      {/* Mini Motorways Elevated Highway Ribbon along Tracked Shortest Path */}
-      {pathLinePoints && (
+      {/* Expanding Emerald-Gold Shockwave Halo 1 */}
+      <mesh
+        ref={shockwave1Ref}
+        visible={false}
+        rotation={[-Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <ringGeometry args={[0.38, 0.52, 40]} />
+        <meshBasicMaterial
+          ref={shockwave1MatRef}
+          color='#4ade80'
+          transparent
+          opacity={0}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Expanding Golden Shockwave Halo 2 */}
+      <mesh
+        ref={shockwave2Ref}
+        visible={false}
+        rotation={[-Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <ringGeometry args={[0.32, 0.44, 40]} />
+        <meshBasicMaterial
+          ref={shockwave2MatRef}
+          color='#fde047'
+          transparent
+          opacity={0}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* 6 Coin-Collect Celebration Sparkles bursting around the Target Donut */}
+      <group ref={sparklesGroupRef} visible={false}>
+        {SPARKLE_ANGLES.map((angle, idx) => (
+          <mesh
+            key={angle}
+            ref={(el) => {
+              sparkleMeshRefs.current[idx] = el;
+            }}
+            raycast={() => null}
+          >
+            <octahedronGeometry args={[0.095, 0]} />
+            <meshBasicMaterial
+              color={idx % 2 === 0 ? '#fde047' : '#4ade80'}
+              toneMapped={false}
+            />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Primary Tracked Shortest Path Highway Ribbon (when not showing all-paths comparison) */}
+      {(!comparisonPaths || comparisonPaths.length === 0) && pathLinePoints && (
         <Line
           points={pathLinePoints}
           color={theme.pathRibbonHex}
           lineWidth={5}
         />
       )}
+
+      {/* Multi-Algorithm 3D Path Comparison Ribbons */}
+      {comparisonLineElements}
     </group>
   );
 };

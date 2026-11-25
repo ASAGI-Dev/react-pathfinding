@@ -317,11 +317,13 @@ class SoundEngine {
       if (this.tryPlayCustomFile('finishSuccess')) return;
       const ctx = this.getContext();
       if (!ctx) return;
-      // Warm C6 Major9 arpeggiated chord
-      this.playNote(ctx, 523.25, 0, 0.35, 'triangle', 0.35); // C5
-      this.playNote(ctx, 659.25, 0.05, 0.35, 'triangle', 0.35); // E5
-      this.playNote(ctx, 783.99, 0.1, 0.38, 'triangle', 0.38); // G5
-      this.playNote(ctx, 1046.5, 0.15, 0.45, 'sine', 0.42); // C6
+      // Sparkling "Coin Collected" jump ding (B5 -> E6) + Warm Major9 celebration shimmer
+      this.playNote(ctx, 987.77, 0, 0.11, 'sine', 0.42); // B5 coin pickup
+      this.playNote(ctx, 1318.51, 0.065, 0.38, 'sine', 0.48); // E6 coin ring
+      this.playNote(ctx, 523.25, 0.12, 0.35, 'triangle', 0.32); // C5
+      this.playNote(ctx, 659.25, 0.17, 0.35, 'triangle', 0.32); // E5
+      this.playNote(ctx, 783.99, 0.22, 0.38, 'triangle', 0.35); // G5
+      this.playNote(ctx, 1046.5, 0.27, 0.5, 'sine', 0.4); // C6
     } else {
       if (this.tryPlayCustomFile('finishFail')) return;
       const ctx = this.getContext();
