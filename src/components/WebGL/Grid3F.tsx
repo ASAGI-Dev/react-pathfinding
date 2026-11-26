@@ -48,6 +48,7 @@ import {
 } from '../Board/type';
 
 import CityAndCars3F from './CityAndCars3F';
+import KenneyNature3F from './KenneyNature3F';
 
 export const TILE_STEP = 1.04;
 const TILE_SIZE = 0.91;
@@ -1142,6 +1143,20 @@ const Grid3F: React.FC<Grid3FProps> = ({
         isTargetReached={isTargetReached}
         theme={theme}
       />
+
+      {/* Kenney Nature Kit 3D Models (Tents, Campfires, Pine/Oak/Fall Trees, Boulders, Logs, Flowers) */}
+      {theme.natureSeason && (
+        <KenneyNature3F
+          season={theme.natureSeason}
+          rows={rows}
+          cols={cols}
+          startPos={startPos}
+          endPos={endPos}
+          checkpoints={checkpoints}
+          walls={walls}
+          trackedPath={trackedPath}
+        />
+      )}
 
       {/* Floating 3D Start Marker Beacon */}
       <group ref={startBeaconRef}>

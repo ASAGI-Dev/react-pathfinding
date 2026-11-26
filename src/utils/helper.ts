@@ -1,7 +1,19 @@
-import { BoardNodeAction, BoardNodeState } from '../components/Board/type';
+import { type ClassValue, clsx } from 'clsx';
+import { twMerge } from 'tailwind-merge';
 
-type TBoardNodeAction = (typeof BoardNodeAction)[keyof typeof BoardNodeAction];
-type TBoardNodeState = (typeof BoardNodeState)[keyof typeof BoardNodeState];
+import {
+  BoardNodeAction,
+  BoardNodeState,
+  type TBoardNodeAction,
+  type TBoardNodeState,
+} from '../components/Board/type';
+
+/**
+ * Utility for cleanly merging Tailwind CSS classes with conditional `clsx` expressions.
+ */
+export function cn(...inputs: ClassValue[]): string {
+  return twMerge(clsx(inputs));
+}
 
 export const handleNodeOnClick = (
   type: TBoardNodeAction,
@@ -35,9 +47,6 @@ export const handleNodeOnClick = (
   }
 };
 
-/**
- * Get random hight given by 2 x and z.
- */
 interface GetRandomHeightByPtZero {
   argX: number;
   argZ: number;

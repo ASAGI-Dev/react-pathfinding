@@ -42,7 +42,9 @@ export type ThemeId =
   | 'motorways-day'
   | 'motorways-night'
   | 'classic-indigo'
-  | 'night-city';
+  | 'night-city'
+  | 'nature-forest'
+  | 'nature-autumn';
 
 export type CameraMode = 'isometric' | 'top-down';
 

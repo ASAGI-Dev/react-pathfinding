@@ -7,8 +7,10 @@ import {
 export interface ThemePalette {
   id: ThemeId;
   name: string;
+  shortLabel: string;
   isDark: boolean;
   isNightCity?: boolean;
+  natureSeason?: 'forest' | 'autumn';
   /** CSS background for outer viewport */
   appBgHex: string;
   /** Three.js scene background color */
@@ -34,10 +36,11 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
   'motorways-day': {
     id: 'motorways-day',
     name: 'Motorways Day',
+    shortLabel: '☀️ Day',
     isDark: false,
     appBgHex: '#e9e3d7',
     canvasBgHex: '#e9e3d7',
-    boardBaseHex: '#d4cbbB',
+    boardBaseHex: '#d4cbbb',
     boardRimHex: '#c3b8a5',
     ambientIntensity: 1.15,
     dirLightIntensity: 1.35,
@@ -60,6 +63,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
   'motorways-night': {
     id: 'motorways-night',
     name: 'Motorways Night',
+    shortLabel: '🌙 Night',
     isDark: true,
     appBgHex: '#151821',
     canvasBgHex: '#151821',
@@ -86,6 +90,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
   'classic-indigo': {
     id: 'classic-indigo',
     name: 'Classic Indigo',
+    shortLabel: '🟦 Indigo',
     isDark: true,
     appBgHex: '#3342c4',
     canvasBgHex: '#3342c4',
@@ -112,6 +117,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
   'night-city': {
     id: 'night-city',
     name: 'Night City',
+    shortLabel: '🌃 Night City',
     isDark: true,
     isNightCity: true,
     appBgHex: '#080b13',
@@ -134,6 +140,62 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
       [BoardNodeState.Explored_1]: '#1e3a5f',
       [BoardNodeState.Explored_2]: '#27295c',
       [BoardNodeState.Path]: '#ff7315',
+    },
+  },
+  'nature-forest': {
+    id: 'nature-forest',
+    name: 'Kenney Nature Camp',
+    shortLabel: '🌲 Nature',
+    isDark: false,
+    natureSeason: 'forest',
+    appBgHex: '#dcebd8',
+    canvasBgHex: '#dcebd8',
+    boardBaseHex: '#87a878',
+    boardRimHex: '#6b8e5e',
+    ambientIntensity: 1.25,
+    dirLightIntensity: 1.45,
+    bloomIntensity: 0.22,
+    bloomThreshold: 0.85,
+    pathRibbonHex: '#fffbeb',
+    hoverHex: '#b7d7a8',
+    nodes: {
+      [BoardNodeState.Default]: '#cce3c1',
+      [BoardNodeState.Start]: '#2563eb',
+      [BoardNodeState.End]: '#16a34a',
+      [BoardNodeState.Checkpoint]: '#0891b2',
+      [BoardNodeState.Wall]: '#5c7c4e',
+      [BoardNodeState.Open]: '#facc15',
+      [BoardNodeState.Explored_1]: '#86efac',
+      [BoardNodeState.Explored_2]: '#6ee7b7',
+      [BoardNodeState.Path]: '#d97706',
+    },
+  },
+  'nature-autumn': {
+    id: 'nature-autumn',
+    name: 'Kenney Autumn Woods',
+    shortLabel: '🍂 Autumn',
+    isDark: false,
+    natureSeason: 'autumn',
+    appBgHex: '#eedec9',
+    canvasBgHex: '#eedec9',
+    boardBaseHex: '#b88b5a',
+    boardRimHex: '#9c6f44',
+    ambientIntensity: 1.2,
+    dirLightIntensity: 1.45,
+    bloomIntensity: 0.26,
+    bloomThreshold: 0.82,
+    pathRibbonHex: '#fff7ed',
+    hoverHex: '#DFC3A0',
+    nodes: {
+      [BoardNodeState.Default]: '#f2e4cf',
+      [BoardNodeState.Start]: '#2563eb',
+      [BoardNodeState.End]: '#15803d',
+      [BoardNodeState.Checkpoint]: '#0284c7',
+      [BoardNodeState.Wall]: '#9a6b3e',
+      [BoardNodeState.Open]: '#f59e0b',
+      [BoardNodeState.Explored_1]: '#fed7aa',
+      [BoardNodeState.Explored_2]: '#fdba74',
+      [BoardNodeState.Path]: '#ea580c',
     },
   },
 };

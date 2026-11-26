@@ -1,7 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import * as echarts from 'echarts';
 
+import { cn } from '../../utils/helper';
 import {
   ALGORITHMS,
   type PathfindingResult,
@@ -14,6 +22,9 @@ import { type AlgorithmId, type ComputeEngineId } from '../Board/type';
 export interface BenchmarkDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  isDockedSidebar: boolean;
+  onToggleDockedSidebar: () => void;
+  isMobile: boolean;
   benchmarkResults: Partial<Record<AlgorithmId, PathfindingResult>>;
   activeAlgorithm: AlgorithmId;
   activeEngine: ComputeEngineId;
@@ -25,24 +36,61 @@ export interface BenchmarkDrawerProps {
   rows: number;
   cols: number;
   wallCount: number;
+  checkpointCount: number;
   theme: ThemePalette;
 }
 
 type ChartTab = 'bars' | 'engines' | 'convergence' | 'table';
 
+export interface EChartsBoxHandle {
+  downloadPng: (filename: string, bgColor: string) => void;
+  resetZoom: () => void;
+}
+
 interface EChartsBoxProps {
   option: echarts.EChartsOption;
   isDark: boolean;
+  heightClass?: string;
   onSelectAlgo?: (algoId: AlgorithmId) => void;
+  chartHandleRef?: React.Ref<EChartsBoxHandle>;
 }
 
 const EChartsBox: React.FC<EChartsBoxProps> = ({
   option,
   isDark,
+  heightClass = 'h-72',
   onSelectAlgo,
+  chartHandleRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+
+  useImperativeHandle(chartHandleRef, () => ({
+    downloadPng: (filename: string, bgColor: string) => {
+      const instance = chartRef.current;
+      if (!instance) return;
+      const dataUrl = instance.getDataURL({
+        type: 'png',
+        pixelRatio: 2,
+        backgroundColor: bgColor,
+      });
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    },
+    resetZoom: () => {
+      const instance = chartRef.current;
+      if (!instance) return;
+      instance.dispatchAction({
+        type: 'dataZoom',
+        start: 0,
+        end: 100,
+      });
+    },
+  }));
 
   useEffect(() => {
     const el = containerRef.current;
@@ -94,12 +142,15 @@ const EChartsBox: React.FC<EChartsBoxProps> = ({
     };
   }, [onSelectAlgo]);
 
-  return <div ref={containerRef} className='h-72 w-full' />;
+  return <div ref={containerRef} className={cn('w-full', heightClass)} />;
 };
 
 const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
   isOpen,
   onClose,
+  isDockedSidebar,
+  onToggleDockedSidebar,
+  isMobile,
   benchmarkResults,
   activeAlgorithm,
   activeEngine,
@@ -111,6 +162,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
   rows,
   cols,
   wallCount,
+  checkpointCount,
   theme,
 }) => {
   const [activeTab, setActiveTab] = useState<ChartTab>('bars');
@@ -120,6 +172,8 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
   const [engineChartMode, setEngineChartMode] = useState<'board' | 'stress'>(
     'board',
   );
+
+  const activeChartRef = useRef<EChartsBoxHandle | null>(null);
 
   const orderedEntries = useMemo(() => {
     return ALGORITHMS.map((meta) => ({
@@ -143,7 +197,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
     return Number.isFinite(min) ? min : null;
   }, [populatedEntries]);
 
-  // Tab 1: Grouped Bar + Compute Time Dual-Axis ECharts Option
+  // Tab 1: Grouped Bar + Compute Time Dual-Axis ECharts Option (with inside + slider dataZoom)
   const barChartOption = useMemo<echarts.EChartsOption>(() => {
     const categories = populatedEntries.map((e) => e.meta.shortName);
     const openData = populatedEntries.map(
@@ -170,7 +224,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       },
       legend: {
         top: 0,
-        textStyle: { color: textColor, fontSize: 11, fontWeight: 600 },
+        textStyle: { color: textColor, fontSize: 10.5, fontWeight: 600 },
         data: [
           'Open Frontier (Queued)',
           'Explored (Visited)',
@@ -179,11 +233,25 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         ],
       },
       grid: {
-        top: 38,
+        top: 40,
         left: 45,
         right: 52,
-        bottom: 28,
+        bottom: 48,
       },
+      dataZoom: [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+        },
+        {
+          type: 'slider',
+          xAxisIndex: 0,
+          height: 16,
+          bottom: 4,
+          borderColor: gridBorderColor,
+          textStyle: { color: textColor, fontSize: 9 },
+        },
+      ],
       xAxis: {
         type: 'category',
         data: categories,
@@ -266,7 +334,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
     };
   }, [populatedEntries, theme.isDark]);
 
-  // Tab 2: Engine Showdown Chart (JS Linear Array vs JS Binary Min-Heap vs Rust Wasm)
+  // Tab 2: Engine Showdown Chart
   const engineShowdownOption = useMemo<echarts.EChartsOption>(() => {
     const textColor = theme.isDark ? '#e2e8f0' : '#292524';
     const gridBorderColor = theme.isDark
@@ -311,7 +379,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       },
       legend: {
         top: 0,
-        textStyle: { color: textColor, fontSize: 11, fontWeight: 600 },
+        textStyle: { color: textColor, fontSize: 10.5, fontWeight: 600 },
         data: [
           'JS Linear Array O(N)',
           'JS Binary Min-Heap O(log N)',
@@ -319,11 +387,25 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         ],
       },
       grid: {
-        top: 38,
+        top: 40,
         left: 55,
         right: 24,
-        bottom: 28,
+        bottom: 48,
       },
+      dataZoom: [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+        },
+        {
+          type: 'slider',
+          xAxisIndex: 0,
+          height: 16,
+          bottom: 4,
+          borderColor: gridBorderColor,
+          textStyle: { color: textColor, fontSize: 9 },
+        },
+      ],
       xAxis: {
         type: 'category',
         data: categories,
@@ -378,14 +460,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         },
       ],
     };
-  }, [
-    engineChartMode,
-    stressTestData,
-    populatedEntries,
-    theme.isDark,
-  ]);
+  }, [engineChartMode, stressTestData, populatedEntries, theme.isDark]);
 
-  // Tab 3: Step-by-Step Manhattan Distance Convergence Curve ECharts Option
+  // Tab 3: Step-by-Step Manhattan Distance Convergence Curve (with DataZoom Slider + Mouse Wheel Zoom)
   const convergenceChartOption = useMemo<echarts.EChartsOption>(() => {
     let maxSteps = 0;
     for (const entry of populatedEntries) {
@@ -463,17 +540,33 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       },
       legend: {
         top: 0,
-        textStyle: { color: textColor, fontSize: 11, fontWeight: 600 },
+        textStyle: { color: textColor, fontSize: 10.5, fontWeight: 600 },
       },
       grid: {
-        top: 38,
+        top: 40,
         left: 48,
         right: 24,
-        bottom: 32,
+        bottom: 58,
       },
+      dataZoom: [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+          filterMode: 'none',
+        },
+        {
+          type: 'slider',
+          xAxisIndex: 0,
+          height: 20,
+          bottom: 4,
+          borderColor: gridBorderColor,
+          fillerColor: 'rgba(59, 130, 246, 0.22)',
+          textStyle: { color: textColor, fontSize: 9 },
+        },
+      ],
       xAxis: {
         type: 'category',
-        name: 'Exploration Step #',
+        name: 'Exploration Step # (Scroll or Drag Slider to Zoom)',
         nameLocation: 'middle',
         nameGap: 20,
         nameTextStyle: { color: textColor, fontSize: 10, fontWeight: 600 },
@@ -483,7 +576,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       },
       yAxis: {
         type: 'value',
-        name: 'Manhattan Dist to Target',
+        name: 'Manhattan Dist',
         nameTextStyle: { color: textColor, fontSize: 10 },
         axisLabel: { color: textColor, fontSize: 10 },
         splitLine: { lineStyle: { color: gridBorderColor } },
@@ -498,6 +591,58 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
     setEngineChartMode('stress');
     setActiveTab('engines');
   };
+
+  // Download active ECharts canvas as high-resolution PNG
+  const handleDownloadChartPng = useCallback(() => {
+    const bgHex = theme.isDark ? '#0f172a' : '#faf7f0';
+    const filename = `pathfinding-benchmark-${activeTab}-${cols}x${rows}.png`;
+    activeChartRef.current?.downloadPng(filename, bgHex);
+  }, [activeTab, cols, rows, theme.isDark]);
+
+  // Download benchmark summary table as CSV file
+  const handleDownloadCsv = useCallback(() => {
+    const headers = [
+      'Algorithm',
+      'Queue_Structure',
+      'Found_Path',
+      'Open_Frontier',
+      'Explored_Nodes',
+      'Tracked_Path_Steps',
+      'Efficiency_Pct',
+      'JS_Array_us',
+      'JS_Binary_Heap_us',
+      'Rust_Wasm_us',
+    ];
+    const lines = [headers.join(',')];
+    for (const { meta, result } of orderedEntries) {
+      if (!result) continue;
+      lines.push(
+        [
+          `"${meta.name}"`,
+          `"${meta.queueStructureLabel}"`,
+          result.foundPath,
+          result.totalOpenedCount,
+          result.exploredCount,
+          result.pathLength,
+          result.efficiencyPct,
+          result.engineTimings?.jsArrayUs ?? result.computeTimeUs,
+          result.engineTimings?.jsHeapUs ?? result.computeTimeUs,
+          result.engineTimings?.rustWasmUs ?? '',
+        ].join(','),
+      );
+    }
+    const blob = new Blob([lines.join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `pathfinding-benchmark-${cols}x${rows}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, [orderedEntries, cols, rows]);
 
   if (!isOpen) return null;
 
@@ -520,13 +665,148 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         ? '⚡ JS Binary Min-Heap'
         : 'JS Linear Array';
 
-  return (
+  const breakdownTable = (
     <div
-      className='pointer-events-auto fixed right-4 bottom-16 z-20 flex w-[min(95vw,730px)] flex-col gap-3 rounded-2xl border p-4 shadow-2xl backdrop-blur-xl transition-all duration-200 select-none'
+      className={cn(
+        'overflow-x-auto rounded-xl border',
+        !isDockedSidebar && 'max-h-72 overflow-y-auto',
+        subCardBg,
+      )}
+    >
+      <table className='w-full text-left text-xs'>
+        <thead className='border-b border-current/10 text-[10px] uppercase opacity-65'>
+          <tr>
+            <th className='px-2.5 py-2'>Algorithm</th>
+            <th className='px-1.5 py-2 text-right'>Open</th>
+            <th className='px-1.5 py-2 text-right'>Expl</th>
+            <th className='px-1.5 py-2 text-right'>Path</th>
+            <th className='px-1.5 py-2 text-right'>Array</th>
+            <th className='px-1.5 py-2 text-right text-blue-500'>JS Heap</th>
+            <th className='px-1.5 py-2 text-right text-orange-500'>🦀 Wasm</th>
+            <th className='px-2 py-2 text-right'>3D</th>
+          </tr>
+        </thead>
+        <tbody className='divide-y divide-current/10'>
+          {orderedEntries.map(({ meta, result }) => {
+            const isCurrent = meta.id === activeAlgorithm;
+            const isOptimal =
+              result?.foundPath &&
+              minFoundPathLength !== null &&
+              result.pathLength === minFoundPathLength;
+            const detourDiff =
+              result?.foundPath && minFoundPathLength !== null
+                ? result.pathLength - minFoundPathLength
+                : 0;
+
+            return (
+              <tr
+                key={meta.id}
+                onClick={() => result && onPreviewAlgorithm(meta.id)}
+                className={cn(
+                  'cursor-pointer transition',
+                  isCurrent
+                    ? 'bg-blue-500/15 font-semibold'
+                    : 'hover:bg-current/5',
+                )}
+              >
+                <td className='px-2.5 py-2'>
+                  <div className='flex flex-col'>
+                    <div className='flex items-center gap-1.5'>
+                      <span
+                        className='inline-block h-2.5 w-2.5 shrink-0 rounded-full'
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <span>{meta.shortName}</span>
+                    </div>
+                    <span className='pl-4 text-[9.5px] opacity-60'>
+                      {meta.queueStructureLabel}
+                    </span>
+                  </div>
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono'>
+                  {result ? result.totalOpenedCount : '—'}
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono'>
+                  {result ? result.exploredCount : '—'}
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono'>
+                  {result ? (
+                    result.foundPath ? (
+                      <div className='flex items-center justify-end gap-1'>
+                        <span>{result.pathLength}</span>
+                        {isOptimal ? (
+                          <span className='rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold text-emerald-500'>
+                            Opt
+                          </span>
+                        ) : (
+                          <span className='rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold text-amber-500'>
+                            +{detourDiff}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className='text-rose-500'>Blocked</span>
+                    )
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono opacity-75'>
+                  {result?.engineTimings
+                    ? `${result.engineTimings.jsArrayUs}`
+                    : '—'}
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono font-bold text-blue-500'>
+                  {result?.engineTimings
+                    ? `${result.engineTimings.jsHeapUs}`
+                    : result
+                      ? `${result.computeTimeUs}`
+                      : '—'}
+                </td>
+                <td className='px-1.5 py-2 text-right font-mono font-bold text-orange-500'>
+                  {result?.engineTimings?.rustWasmUs != null
+                    ? `${result.engineTimings.rustWasmUs}`
+                    : '—'}
+                </td>
+                <td className='px-2 py-2 text-right'>
+                  <button
+                    type='button'
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPreviewAlgorithm(meta.id);
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded-lg px-2 py-1 text-[10px] font-bold transition',
+                      isCurrent
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-current/10 hover:bg-current/20',
+                    )}
+                  >
+                    {isCurrent ? 'On' : 'View'}
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <aside
+      className={cn(
+        'pointer-events-auto z-20 flex flex-col gap-3 transition-all duration-200 select-none',
+        isDockedSidebar
+          ? 'h-full w-full overflow-y-auto border-l p-4 shadow-2xl'
+          : isMobile
+            ? 'fixed inset-2 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl'
+            : 'fixed right-4 bottom-16 max-h-[82vh] w-[min(95vw,730px)] overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl',
+      )}
       style={{
         backgroundColor: theme.isDark
-          ? 'rgba(15, 23, 42, 0.94)'
-          : 'rgba(250, 247, 240, 0.96)',
+          ? 'rgba(15, 23, 42, 0.95)'
+          : 'rgba(250, 247, 240, 0.97)',
         borderColor: theme.isDark
           ? 'rgba(51, 65, 85, 0.85)'
           : 'rgba(214, 211, 209, 0.9)',
@@ -536,126 +816,205 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       {/* Top Drawer Header */}
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex items-center gap-2.5'>
-          <span className='flex h-7 w-7 items-center justify-center rounded-xl bg-amber-500/20 text-sm font-bold text-amber-500'>
+          <span className='flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-sm font-bold text-amber-500'>
             📊
           </span>
           <div>
-            <div className='flex items-center gap-2'>
+            <div className='flex flex-wrap items-center gap-1.5'>
               <h3 className='text-sm font-extrabold tracking-tight'>
-                Algorithm & Engine Benchmark
+                Benchmark & Convergence
               </h3>
               <span className='rounded-md bg-orange-500/15 px-2 py-0.5 text-[10px] font-bold text-orange-500'>
-                {engineLabel} {wasmReady ? '• Wasm Ready' : ''}
+                {engineLabel}
+                {wasmReady ? ' • Wasm Ready' : ''}
               </span>
             </div>
             <p className='text-[11px] opacity-65'>
-              Board: {cols}×{rows} ({rows * cols} nodes) • Walls:{' '}
+              Board: {cols}×{rows} ({rows * cols}) • Walls:{' '}
               <strong>{wallCount}</strong>
+              {checkpointCount > 0 && (
+                <>
+                  {' '}
+                  • CPs: <strong>{checkpointCount}</strong>
+                </>
+              )}
               {minFoundPathLength !== null && (
                 <>
                   {' '}
-                  • Optimal Shortest Route:{' '}
-                  <strong>{minFoundPathLength} steps</strong>
+                  • Optimal: <strong>{minFoundPathLength} steps</strong>
                 </>
               )}
             </p>
           </div>
         </div>
 
-        <div className='flex items-center gap-1.5'>
+        <div className='flex flex-wrap items-center gap-1.5'>
           <button
             type='button'
             onClick={() => {
               setEngineChartMode('board');
               onRunAllBenchmark();
             }}
-            className='cursor-pointer rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition hover:bg-amber-400 active:scale-95'
+            className='cursor-pointer rounded-xl bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition hover:bg-amber-400 active:scale-95'
           >
-            ⚡ Benchmark All 6
+            ⚡ Run All 6
           </button>
 
           {populatedEntries.length >= 2 && (
             <button
               type='button'
               onClick={onToggleShowAllPaths3D}
-              className={`cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+              className={cn(
+                'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition',
                 showAllPaths3D
                   ? 'border-purple-500 bg-purple-600 text-white shadow-sm'
-                  : `${subCardBg} opacity-85 hover:opacity-100`
-              }`}
-              title='Draw all 6 algorithms routes simultaneously as parallel 3D transit lines on the board'
+                  : cn(subCardBg, 'opacity-85 hover:opacity-100'),
+              )}
+              title='Race all 6 algorithms simultaneously on the 3D board'
             >
-              {showAllPaths3D ? '🛣️ 3D Multi-Path: ON' : '🛣️ Compare 3D Paths'}
+              {showAllPaths3D ? '🏎️ 3D Race: ON' : '🏎️ 3D Race'}
+            </button>
+          )}
+
+          {/* Toggle between 70:30 Docked Sidebar and Floating Popup on Desktop */}
+          {!isMobile && (
+            <button
+              type='button'
+              onClick={onToggleDockedSidebar}
+              className={cn(
+                'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition',
+                subCardBg,
+                'hover:opacity-100',
+              )}
+              title='Toggle between 70:30 Docked Right Sidebar and Floating Popup'
+            >
+              {isDockedSidebar ? '⧉ Float' : '◫ Dock 70:30'}
             </button>
           )}
 
           <button
             type='button'
             onClick={onClose}
-            className={`cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${subCardBg} hover:opacity-80`}
-            title='Close Benchmark Drawer'
+            className={cn(
+              'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-80',
+              subCardBg,
+            )}
+            title='Close Benchmark Panel'
           >
             ✕
           </button>
         </div>
       </div>
 
-      {/* Sub-navigation Tabs */}
+      {/* Sub-navigation Tabs + Export / Zoom Action Bar */}
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div
-          className={`flex flex-wrap items-center gap-1 rounded-xl border p-1 ${subCardBg}`}
+          className={cn(
+            'flex flex-wrap items-center gap-1 rounded-xl border p-1',
+            subCardBg,
+          )}
         >
           <button
             type='button'
             onClick={() => setActiveTab('bars')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            className={cn(
+              'cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold transition',
               activeTab === 'bars'
                 ? tabActiveClass
-                : 'opacity-70 hover:opacity-100'
-            }`}
+                : 'opacity-70 hover:opacity-100',
+            )}
           >
             📊 Nodes & Time
           </button>
           <button
             type='button'
             onClick={() => setActiveTab('engines')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            className={cn(
+              'cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold transition',
               activeTab === 'engines'
                 ? tabActiveClass
-                : 'opacity-70 hover:opacity-100'
-            }`}
+                : 'opacity-70 hover:opacity-100',
+            )}
           >
-            🦀 Heap vs. Rust Wasm
+            🦀 Heap vs. Wasm
           </button>
           <button
             type='button'
             onClick={() => setActiveTab('convergence')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            className={cn(
+              'cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold transition',
               activeTab === 'convergence'
                 ? tabActiveClass
-                : 'opacity-70 hover:opacity-100'
-            }`}
+                : 'opacity-70 hover:opacity-100',
+            )}
           >
-            📈 Convergence Curve
+            📈 Convergence
           </button>
           <button
             type='button'
             onClick={() => setActiveTab('table')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            className={cn(
+              'cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold transition',
               activeTab === 'table'
                 ? tabActiveClass
-                : 'opacity-70 hover:opacity-100'
-            }`}
+                : 'opacity-70 hover:opacity-100',
+            )}
           >
-            🏆 Breakdown ({populatedEntries.length}/6)
+            🏆 Table ({populatedEntries.length}/6)
           </button>
         </div>
+
+        {/* Zoom Reset + Chart PNG & CSV Export Controls */}
+        {populatedEntries.length > 0 && (
+          <div className='flex items-center gap-1'>
+            {activeTab !== 'table' && (
+              <>
+                <button
+                  type='button'
+                  onClick={() => activeChartRef.current?.resetZoom()}
+                  className={cn(
+                    'cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-100',
+                    subCardBg,
+                  )}
+                  title='Reset chart zoom to 100%'
+                >
+                  🔍 Reset Zoom
+                </button>
+                <button
+                  type='button'
+                  onClick={handleDownloadChartPng}
+                  className={cn(
+                    'cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-100',
+                    subCardBg,
+                  )}
+                  title='Download current ECharts visualization as 2x high-res PNG'
+                >
+                  📷 PNG
+                </button>
+              </>
+            )}
+            <button
+              type='button'
+              onClick={handleDownloadCsv}
+              className={cn(
+                'cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-100',
+                subCardBg,
+              )}
+              title='Download benchmark comparison table as CSV'
+            >
+              📥 CSV
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Content Area */}
       {populatedEntries.length === 0 ? (
         <div
-          className={`flex h-60 flex-col items-center justify-center gap-3 rounded-xl border p-6 text-center ${subCardBg}`}
+          className={cn(
+            'flex h-60 flex-col items-center justify-center gap-3 rounded-xl border p-6 text-center',
+            subCardBg,
+          )}
         >
           <p className='text-xs font-semibold opacity-80'>
             No benchmark data recorded for the current board layout yet.
@@ -671,8 +1030,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       ) : (
         <>
           {activeTab === 'bars' && (
-            <div className={`rounded-xl border p-2.5 ${subCardBg}`}>
+            <div className={cn('rounded-xl border p-2.5', subCardBg)}>
               <EChartsBox
+                chartHandleRef={activeChartRef}
                 option={barChartOption}
                 isDark={theme.isDark}
                 onSelectAlgo={onPreviewAlgorithm}
@@ -683,40 +1043,37 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
           {activeTab === 'engines' && (
             <div className='flex flex-col gap-2'>
               <div className='flex flex-wrap items-center justify-between gap-2 px-1'>
-                <div className='flex items-center gap-1.5 text-[11px]'>
+                <div className='flex flex-wrap items-center gap-1.5 text-[11px]'>
                   <button
                     type='button'
                     onClick={() => setEngineChartMode('board')}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 font-semibold transition ${
+                    className={cn(
+                      'cursor-pointer rounded-lg border px-2.5 py-1 font-semibold transition',
                       engineChartMode === 'board'
                         ? tabActiveClass
-                        : `${subCardBg} opacity-75 hover:opacity-100`
-                    }`}
+                        : cn(subCardBg, 'opacity-75 hover:opacity-100'),
+                    )}
                   >
-                    Active Board ({cols}×{rows} = {rows * cols} nodes)
+                    Active Board ({cols}×{rows})
                   </button>
                   <button
                     type='button'
                     onClick={handleRunStressTest}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 font-bold transition ${
+                    className={cn(
+                      'cursor-pointer rounded-lg border px-2.5 py-1 font-bold transition',
                       engineChartMode === 'stress'
                         ? 'border-orange-500 bg-orange-500 text-white'
-                        : 'border-orange-500/40 bg-orange-500/15 text-orange-500 hover:bg-orange-500/25'
-                    }`}
+                        : 'border-orange-500/40 bg-orange-500/15 text-orange-500 hover:bg-orange-500/25',
+                    )}
                   >
-                    🔥 Run 120×120 (14,400 Nodes) Scale Stress Test
+                    🔥 120×120 (14.4K Nodes) Stress Test
                   </button>
                 </div>
-
-                <span className='text-[10px] opacity-70'>
-                  Note: Binary Min-Heap applies to{' '}
-                  <strong>A*, Dijkstra, Greedy</strong> (FIFO Ring Queue for
-                  BFS).
-                </span>
               </div>
 
-              <div className={`rounded-xl border p-2.5 ${subCardBg}`}>
+              <div className={cn('rounded-xl border p-2.5', subCardBg)}>
                 <EChartsBox
+                  chartHandleRef={activeChartRef}
                   option={engineShowdownOption}
                   isDark={theme.isDark}
                   onSelectAlgo={onPreviewAlgorithm}
@@ -726,16 +1083,16 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
               {engineChartMode === 'stress' && stressTestData && (
                 <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl bg-orange-500/10 px-3 py-1.5 text-[11px]'>
                   <span>
-                    <strong>120×120 Stress Test (14,400 nodes):</strong> Notice
-                    how <strong>A* & Dijkstra</strong> drop from{' '}
+                    <strong>120×120 Stress Test:</strong> A* & Dijkstra drop
+                    from{' '}
                     <span className='font-mono font-bold'>
                       {stressTestData.entries[1]?.jsArrayUs} μs
                     </span>{' '}
-                    (Linear Array) down to{' '}
+                    (Array) to{' '}
                     <span className='font-mono font-bold text-blue-500'>
                       {stressTestData.entries[1]?.jsHeapUs} μs
                     </span>{' '}
-                    (JS Binary Heap) and{' '}
+                    (JS Heap) and{' '}
                     <span className='font-mono font-bold text-orange-500'>
                       {stressTestData.entries[1]?.rustWasmUs ?? '—'} μs
                     </span>{' '}
@@ -753,142 +1110,21 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
           )}
 
           {activeTab === 'convergence' && (
-            <div className={`rounded-xl border p-2.5 ${subCardBg}`}>
+            <div className={cn('rounded-xl border p-2.5', subCardBg)}>
               <EChartsBox
+                chartHandleRef={activeChartRef}
                 option={convergenceChartOption}
                 isDark={theme.isDark}
+                heightClass='h-76'
                 onSelectAlgo={onPreviewAlgorithm}
               />
             </div>
           )}
 
-          {activeTab === 'table' && (
-            <div
-              className={`max-h-72 overflow-y-auto rounded-xl border ${subCardBg}`}
-            >
-              <table className='w-full text-left text-xs'>
-                <thead className='border-b border-current/10 text-[10.5px] uppercase opacity-65'>
-                  <tr>
-                    <th className='px-3 py-2'>Algorithm & Queue Structure</th>
-                    <th className='px-2 py-2 text-right'>Open</th>
-                    <th className='px-2 py-2 text-right'>Explored</th>
-                    <th className='px-2 py-2 text-right'>Path</th>
-                    <th className='px-2 py-2 text-right'>JS Array</th>
-                    <th className='px-2 py-2 text-right text-blue-500'>
-                      JS Heap
-                    </th>
-                    <th className='px-2 py-2 text-right text-orange-500'>
-                      🦀 Rust Wasm
-                    </th>
-                    <th className='px-2.5 py-2 text-right'>3D</th>
-                  </tr>
-                </thead>
-                <tbody className='divide-y divide-current/10'>
-                  {orderedEntries.map(({ meta, result }) => {
-                    const isCurrent = meta.id === activeAlgorithm;
-                    const isOptimal =
-                      result?.foundPath &&
-                      minFoundPathLength !== null &&
-                      result.pathLength === minFoundPathLength;
-                    const detourDiff =
-                      result?.foundPath && minFoundPathLength !== null
-                        ? result.pathLength - minFoundPathLength
-                        : 0;
+          {/* In Docked 70:30 Sidebar mode, show the full Breakdown Table right below the active chart for scrollable vertical analysis! */}
+          {(activeTab === 'table' || isDockedSidebar) && breakdownTable}
 
-                    return (
-                      <tr
-                        key={meta.id}
-                        onClick={() => result && onPreviewAlgorithm(meta.id)}
-                        className={`cursor-pointer transition ${
-                          isCurrent
-                            ? 'bg-blue-500/15 font-semibold'
-                            : 'hover:bg-current/5'
-                        }`}
-                      >
-                        <td className='px-3 py-2'>
-                          <div className='flex flex-col'>
-                            <div className='flex items-center gap-1.5'>
-                              <span
-                                className='inline-block h-2.5 w-2.5 rounded-full'
-                                style={{ backgroundColor: meta.color }}
-                              />
-                              <span>{meta.name}</span>
-                            </div>
-                            <span className='pl-4 text-[10px] opacity-65'>
-                              {meta.queueStructureLabel}
-                            </span>
-                          </div>
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono'>
-                          {result ? result.totalOpenedCount : '—'}
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono'>
-                          {result ? result.exploredCount : '—'}
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono'>
-                          {result ? (
-                            result.foundPath ? (
-                              <div className='flex items-center justify-end gap-1'>
-                                <span>{result.pathLength}</span>
-                                {isOptimal ? (
-                                  <span className='rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold text-emerald-500'>
-                                    Opt
-                                  </span>
-                                ) : (
-                                  <span className='rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold text-amber-500'>
-                                    +{detourDiff}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className='text-rose-500'>Blocked</span>
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono opacity-75'>
-                          {result?.engineTimings
-                            ? `${result.engineTimings.jsArrayUs} μs`
-                            : '—'}
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono font-bold text-blue-500'>
-                          {result?.engineTimings
-                            ? `${result.engineTimings.jsHeapUs} μs`
-                            : result
-                              ? `${result.computeTimeUs} μs`
-                              : '—'}
-                        </td>
-                        <td className='px-2 py-2 text-right font-mono font-bold text-orange-500'>
-                          {result?.engineTimings?.rustWasmUs != null
-                            ? `${result.engineTimings.rustWasmUs} μs`
-                            : '—'}
-                        </td>
-                        <td className='px-2.5 py-2 text-right'>
-                          <button
-                            type='button'
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onPreviewAlgorithm(meta.id);
-                            }}
-                            className={`cursor-pointer rounded-lg px-2 py-1 text-[10.5px] font-bold transition ${
-                              isCurrent
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-current/10 hover:bg-current/20'
-                            }`}
-                          >
-                            {isCurrent ? 'Active' : 'View'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* Quick Interactive Algorithm Pills Footer inside Drawer */}
+          {/* Quick Interactive Algorithm Pills Footer */}
           <div className='flex flex-wrap items-center justify-between gap-1.5 pt-0.5'>
             <div className='flex flex-wrap items-center gap-1.5'>
               {orderedEntries.map(({ meta, result }) => {
@@ -898,11 +1134,12 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
                     key={meta.id}
                     type='button'
                     onClick={() => onPreviewAlgorithm(meta.id)}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${
+                    className={cn(
+                      'flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition',
                       isCurrent
                         ? 'border-blue-500 bg-blue-500/20'
-                        : `${cardBg} opacity-75 hover:opacity-100`
-                    }`}
+                        : cn(cardBg, 'opacity-75 hover:opacity-100'),
+                    )}
                   >
                     <span
                       className='inline-block h-2.5 w-2.5 rounded-full'
@@ -926,7 +1163,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
           </div>
         </>
       )}
-    </div>
+    </aside>
   );
 };
 
