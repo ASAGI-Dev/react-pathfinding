@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Rust / Cargo build artifacts (keep compiled public/wasm/*.wasm tracked)
+rust-pathfinding/target/
+**/target/
+**/*.rs.bk

@@ -8,6 +8,7 @@ export interface ThemePalette {
   id: ThemeId;
   name: string;
   isDark: boolean;
+  isNightCity?: boolean;
   /** CSS background for outer viewport */
   appBgHex: string;
   /** Three.js scene background color */
@@ -48,6 +49,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
       [BoardNodeState.Default]: '#f7f4ec',
       [BoardNodeState.Start]: '#3563e9',
       [BoardNodeState.End]: '#1ea971',
+      [BoardNodeState.Checkpoint]: '#06b6d4',
       [BoardNodeState.Wall]: '#df544c',
       [BoardNodeState.Open]: '#f5b83d',
       [BoardNodeState.Explored_1]: '#a6cadb',
@@ -73,6 +75,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
       [BoardNodeState.Default]: '#262b38',
       [BoardNodeState.Start]: '#4d7cff',
       [BoardNodeState.End]: '#25d08a',
+      [BoardNodeState.Checkpoint]: '#22d3ee',
       [BoardNodeState.Wall]: '#e65555',
       [BoardNodeState.Open]: '#f7c348',
       [BoardNodeState.Explored_1]: '#375a75',
@@ -98,11 +101,39 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
       [BoardNodeState.Default]: '#eaecfa',
       [BoardNodeState.Start]: '#3b4ce8',
       [BoardNodeState.End]: '#20bd5a',
+      [BoardNodeState.Checkpoint]: '#00b4d8',
       [BoardNodeState.Wall]: '#eb4444',
       [BoardNodeState.Open]: '#f7c945',
       [BoardNodeState.Explored_1]: '#a5c4e8',
       [BoardNodeState.Explored_2]: '#86b0e0',
       [BoardNodeState.Path]: '#ff8a3d',
+    },
+  },
+  'night-city': {
+    id: 'night-city',
+    name: 'Night City',
+    isDark: true,
+    isNightCity: true,
+    appBgHex: '#080b13',
+    canvasBgHex: '#080b13',
+    boardBaseHex: '#101624',
+    boardRimHex: '#182136',
+    ambientIntensity: 0.65,
+    dirLightIntensity: 1.15,
+    bloomIntensity: 0.95,
+    bloomThreshold: 0.42,
+    pathRibbonHex: '#fef08a',
+    hoverHex: '#2b3957',
+    nodes: {
+      [BoardNodeState.Default]: '#161e30',
+      [BoardNodeState.Start]: '#38bdf8',
+      [BoardNodeState.End]: '#34d399',
+      [BoardNodeState.Checkpoint]: '#f472b6',
+      [BoardNodeState.Wall]: '#25314d',
+      [BoardNodeState.Open]: '#fbbf24',
+      [BoardNodeState.Explored_1]: '#1e3a5f',
+      [BoardNodeState.Explored_2]: '#27295c',
+      [BoardNodeState.Path]: '#ff7315',
     },
   },
 };
@@ -116,6 +147,7 @@ export const NODE_TARGET_HEIGHT: Record<TBoardNodeState, number> = {
   [BoardNodeState.Explored_2]: 0.23,
   [BoardNodeState.Open]: 0.31,
   [BoardNodeState.Path]: 0.44,
+  [BoardNodeState.Checkpoint]: 0.5,
   [BoardNodeState.Wall]: 0.58,
   [BoardNodeState.Start]: 0.52,
   [BoardNodeState.End]: 0.52,

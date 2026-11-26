@@ -1,8 +1,12 @@
 import {
   type AlgorithmId,
   BoardNodeState,
+  type ComputeEngineId,
   type TBoardNodeState,
 } from '../components/Board/type';
+
+import { FlatBinaryMinHeap } from './binary-heap';
+import { isRustWasmReady, runRustWasmKernel } from './wasm-bridge';
 
 export interface AlgorithmMeta {
   id: AlgorithmId;
@@ -11,6 +15,9 @@ export interface AlgorithmMeta {
   badge: string;
   color: string;
   guaranteesShortest: boolean;
+  /** True for Priority-Queue algorithms (A*, Dijkstra, Greedy) that use Binary Min-Heap */
+  usesBinaryHeap: boolean;
+  queueStructureLabel: string;
   description: string;
 }
 
@@ -22,6 +29,8 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'f(n) = g(n) + h(n)',
     color: '#ff7b29',
     guaranteesShortest: true,
+    usesBinaryHeap: true,
+    queueStructureLabel: 'Binary Min-Heap O(log N)',
     description:
       'Combines exact step cost g(n) from Start with Manhattan heuristic h(n) to Target.',
   },
@@ -32,6 +41,8 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'Cost g(n)',
     color: '#3b82f6',
     guaranteesShortest: true,
+    usesBinaryHeap: true,
+    queueStructureLabel: 'Binary Min-Heap O(log N)',
     description:
       'Explores outward uniformly by cumulative step distance g(n), guaranteeing the shortest path.',
   },
@@ -42,6 +53,8 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'Wavefront',
     color: '#10b981',
     guaranteesShortest: true,
+    usesBinaryHeap: false,
+    queueStructureLabel: 'Flat FIFO Ring Queue O(1)',
     description:
       'Expands layer by layer in an unweighted diamond wavefront; guarantees the shortest route.',
   },
@@ -52,6 +65,8 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'Heuristic h(n)',
     color: '#eab308',
     guaranteesShortest: false,
+    usesBinaryHeap: true,
+    queueStructureLabel: 'Binary Min-Heap O(log N)',
     description:
       'Rushes toward the goal using only heuristic distance h(n). Fast, but can take detours around walls.',
   },
@@ -62,6 +77,8 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'Dual Frontier',
     color: '#8b5cf6',
     guaranteesShortest: true,
+    usesBinaryHeap: false,
+    queueStructureLabel: 'Dual FIFO Queues O(1)',
     description:
       'Launches two simultaneous wavefronts from Start and Target that meet in the middle.',
   },
@@ -72,15 +89,17 @@ export const ALGORITHMS: readonly AlgorithmMeta[] = [
     badge: 'Deep Corridor',
     color: '#ec4899',
     guaranteesShortest: false,
+    usesBinaryHeap: false,
+    queueStructureLabel: 'LIFO Stack O(1)',
     description:
       'Plunges deep along one direction before backtracking. Explores winding corridors rather than shortest paths.',
   },
 ] as const;
 
 export interface NodeCostInfo {
-  /** Exact step distance from Start (or from active frontier origin) */
+  /** Exact step distance from Start (or from active leg origin) */
   g: number;
-  /** Manhattan heuristic distance to Target */
+  /** Manhattan heuristic distance to active leg Target */
   h: number;
   /** Total score f = g + h (or algorithm priority value rounded to int) */
   f: number;
@@ -102,10 +121,28 @@ export interface AnimationStep {
   openedNodes: { idx: number; cost: NodeCostInfo }[];
   /** Normalized [0..1] closeness to target (used for audio pitch & visual feedback) */
   progress: number;
+  /** If this step completes a leg into a sequential Checkpoint (1..N), its 1-based number */
+  reachedCheckpointNumber?: number;
+}
+
+export interface CheckpointMilestone {
+  /** 1-based checkpoint order (CP 1, CP 2...) */
+  checkpointNumber: number;
+  /** Linear cell index of the checkpoint */
+  cellIdx: number;
+  /** 1-based step index in convergenceTrace where this checkpoint was reached */
+  explorationStepIndex: number;
+}
+
+export interface EngineTimingComparison {
+  jsArrayUs: number;
+  jsHeapUs: number;
+  rustWasmUs: number | null;
 }
 
 export interface PathfindingResult {
   algorithm: AlgorithmId;
+  engine: ComputeEngineId;
   steps: AnimationStep[];
   pathIndices: number[];
   foundPath: boolean;
@@ -125,8 +162,12 @@ export interface PathfindingResult {
   computeTimeMs: number;
   /** Execution time in microseconds */
   computeTimeUs: number;
-  /** Remaining Manhattan distance to Target at each exploration step (for convergence chart) */
+  /** Side-by-side pure solver kernel timing across JS Array, JS Binary Heap, and Rust Wasm */
+  engineTimings?: EngineTimingComparison;
+  /** Remaining Manhattan distance to active waypoint at each exploration step */
   convergenceTrace: number[];
+  /** Step indices in convergenceTrace where sequential Checkpoints (CP 1, CP 2...) were reached */
+  checkpointMilestones: CheckpointMilestone[];
 }
 
 const DIRS: readonly [number, number][] = [
@@ -135,6 +176,9 @@ const DIRS: readonly [number, number][] = [
   [1, 0], // Down
   [0, -1], // Left
 ];
+
+// Shared pre-allocated Binary Min-Heap for JS Heap Engine (up to 65,536 nodes)
+const sharedJsMinHeap = new FlatBinaryMinHeap(65536);
 
 export function toLinearIndex(row: number, col: number, cols: number): number {
   return row * cols + col;
@@ -173,7 +217,6 @@ function crossProductTieBreaker(
 
 /**
  * Bresenham's 2D Grid Line Interpolation
- * Ensures fast mouse dragging never skips cells between frames.
  */
 export function getGridLineCells(
   r0: number,
@@ -209,16 +252,501 @@ export function getGridLineCells(
   return cells;
 }
 
+/**
+ * Pure Headless Kernel Solver in JS (supports chained sequential checkpoints)
+ */
+export function runPureJsKernel(params: {
+  rows: number;
+  cols: number;
+  startPos: [number, number];
+  endPos: [number, number];
+  checkpoints?: readonly [number, number][];
+  walls: ReadonlySet<number>;
+  algorithm: AlgorithmId;
+  useBinaryHeap: boolean;
+  iterations?: number;
+}): { computeTimeMs: number; computeTimeUs: number; exploredCount: number } {
+  const {
+    rows,
+    cols,
+    startPos,
+    endPos,
+    checkpoints = [],
+    walls,
+    algorithm,
+    useBinaryHeap,
+    iterations = 1,
+  } = params;
+  const totalCells = rows * cols;
+  const waypoints: [number, number][] = [startPos, ...checkpoints, endPos];
+
+  const gScore = new Float64Array(totalCells);
+  const fScore = new Float64Array(totalCells);
+  const closed = new Uint8Array(totalCells);
+  const inOpen = new Uint8Array(totalCells);
+  const orderTie = new Int32Array(totalCells);
+  const flatQueue = new Int32Array(totalCells);
+
+  let exploredCount = 0;
+  const t0 = performance.now();
+
+  for (let iter = 0; iter < iterations; iter++) {
+    exploredCount = 0;
+
+    for (let leg = 0; leg < waypoints.length - 1; leg++) {
+      const legStart = waypoints[leg];
+      const legEnd = waypoints[leg + 1];
+      const startIdx = toLinearIndex(legStart[0], legStart[1], cols);
+      const endIdx = toLinearIndex(legEnd[0], legEnd[1], cols);
+
+      gScore.fill(Number.POSITIVE_INFINITY);
+      fScore.fill(Number.POSITIVE_INFINITY);
+      closed.fill(0);
+      inOpen.fill(0);
+
+      if (
+        algorithm === 'astar' ||
+        algorithm === 'dijkstra' ||
+        algorithm === 'greedy'
+      ) {
+        const startH = manhattan(
+          legStart[0],
+          legStart[1],
+          legEnd[0],
+          legEnd[1],
+        );
+        gScore[startIdx] = 0;
+        const startF = algorithm === 'dijkstra' ? 0 : startH;
+        fScore[startIdx] = startF;
+        let orderCounter = 1;
+
+        if (useBinaryHeap) {
+          sharedJsMinHeap.clear(totalCells);
+          sharedJsMinHeap.pushOrUpdate(startIdx, startF, orderCounter);
+
+          while (sharedJsMinHeap.size > 0) {
+            const currIdx = sharedJsMinHeap.popMin();
+            if (closed[currIdx]) continue;
+            closed[currIdx] = 1;
+            if (currIdx === endIdx) break;
+            if (currIdx !== startIdx) exploredCount += 1;
+
+            const cr = Math.floor(currIdx / cols);
+            const cc = currIdx % cols;
+            const tentativeG = gScore[currIdx] + 1;
+
+            for (const [dr, dc] of DIRS) {
+              const nr = cr + dr;
+              const nc = cc + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nIdx = nr * cols + nc;
+              if (walls.has(nIdx) || closed[nIdx]) continue;
+
+              if (tentativeG < gScore[nIdx]) {
+                gScore[nIdx] = tentativeG;
+                const h = manhattan(nr, nc, legEnd[0], legEnd[1]);
+                const tie = crossProductTieBreaker(
+                  nr,
+                  nc,
+                  legStart[0],
+                  legStart[1],
+                  legEnd[0],
+                  legEnd[1],
+                );
+                const f =
+                  algorithm === 'astar'
+                    ? tentativeG + h + tie
+                    : algorithm === 'greedy'
+                      ? h + tie
+                      : tentativeG + tie * 0.1;
+                orderCounter += 1;
+                sharedJsMinHeap.pushOrUpdate(nIdx, f, orderCounter);
+              }
+            }
+          }
+        } else {
+          const openList: number[] = [startIdx];
+          inOpen[startIdx] = 1;
+          orderTie[startIdx] = orderCounter;
+
+          while (openList.length > 0) {
+            let bestPos = 0;
+            let bestIdx = openList[0];
+            let bestF = fScore[bestIdx];
+
+            for (let i = 1; i < openList.length; i++) {
+              const cand = openList[i];
+              const cf = fScore[cand];
+              if (
+                cf < bestF ||
+                (Math.abs(cf - bestF) < 1e-9 &&
+                  orderTie[cand] < orderTie[bestIdx])
+              ) {
+                bestF = cf;
+                bestIdx = cand;
+                bestPos = i;
+              }
+            }
+            openList.splice(bestPos, 1);
+            if (closed[bestIdx]) continue;
+            closed[bestIdx] = 1;
+            if (bestIdx === endIdx) break;
+            if (bestIdx !== startIdx) exploredCount += 1;
+
+            const cr = Math.floor(bestIdx / cols);
+            const cc = bestIdx % cols;
+            const tentativeG = gScore[bestIdx] + 1;
+
+            for (const [dr, dc] of DIRS) {
+              const nr = cr + dr;
+              const nc = cc + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nIdx = nr * cols + nc;
+              if (walls.has(nIdx) || closed[nIdx]) continue;
+
+              if (tentativeG < gScore[nIdx]) {
+                gScore[nIdx] = tentativeG;
+                const h = manhattan(nr, nc, legEnd[0], legEnd[1]);
+                const tie = crossProductTieBreaker(
+                  nr,
+                  nc,
+                  legStart[0],
+                  legStart[1],
+                  legEnd[0],
+                  legEnd[1],
+                );
+                fScore[nIdx] =
+                  algorithm === 'astar'
+                    ? tentativeG + h + tie
+                    : algorithm === 'greedy'
+                      ? h + tie
+                      : tentativeG + tie * 0.1;
+
+                if (!inOpen[nIdx]) {
+                  inOpen[nIdx] = 1;
+                  orderCounter += 1;
+                  orderTie[nIdx] = orderCounter;
+                  openList.push(nIdx);
+                }
+              }
+            }
+          }
+        }
+      } else if (algorithm === 'bfs') {
+        if (useBinaryHeap) {
+          let head = 0;
+          let tail = 0;
+          flatQueue[tail++] = startIdx;
+          closed[startIdx] = 1;
+
+          while (head < tail) {
+            const currIdx = flatQueue[head++];
+            if (currIdx === endIdx) break;
+            if (currIdx !== startIdx) exploredCount += 1;
+            const cr = Math.floor(currIdx / cols);
+            const cc = currIdx % cols;
+
+            for (const [dr, dc] of DIRS) {
+              const nr = cr + dr;
+              const nc = cc + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nIdx = nr * cols + nc;
+              if (walls.has(nIdx) || closed[nIdx]) continue;
+              closed[nIdx] = 1;
+              flatQueue[tail++] = nIdx;
+            }
+          }
+        } else {
+          const q: number[] = [startIdx];
+          closed[startIdx] = 1;
+          while (q.length > 0) {
+            const currIdx = q.shift()!;
+            if (currIdx === endIdx) break;
+            if (currIdx !== startIdx) exploredCount += 1;
+            const cr = Math.floor(currIdx / cols);
+            const cc = currIdx % cols;
+
+            for (const [dr, dc] of DIRS) {
+              const nr = cr + dr;
+              const nc = cc + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nIdx = nr * cols + nc;
+              if (walls.has(nIdx) || closed[nIdx]) continue;
+              closed[nIdx] = 1;
+              q.push(nIdx);
+            }
+          }
+        }
+      } else {
+        let top = 0;
+        flatQueue[top++] = startIdx;
+        while (top > 0) {
+          const currIdx = flatQueue[--top];
+          if (closed[currIdx]) continue;
+          closed[currIdx] = 1;
+          if (currIdx === endIdx) break;
+          if (currIdx !== startIdx) exploredCount += 1;
+          const cr = Math.floor(currIdx / cols);
+          const cc = currIdx % cols;
+          for (let i = DIRS.length - 1; i >= 0; i--) {
+            const [dr, dc] = DIRS[i];
+            const nr = cr + dr;
+            const nc = cc + dc;
+            if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+            const nIdx = nr * cols + nc;
+            if (walls.has(nIdx) || closed[nIdx]) continue;
+            flatQueue[top++] = nIdx;
+          }
+        }
+      }
+    }
+  }
+
+  const avgMs = (performance.now() - t0) / iterations;
+  return {
+    computeTimeMs: Number(avgMs.toFixed(4)),
+    computeTimeUs: Math.max(1, Math.round(avgMs * 1000)),
+    exploredCount,
+  };
+}
+
+/**
+ * Multi-Leg Pathfinding Solver supporting sequential Checkpoints:
+ * `Start -> CP 1 -> CP 2 -> ... -> CP k -> Target`
+ */
 export function runPathfindingAlgorithm(params: {
+  rows: number;
+  cols: number;
+  startPos: [number, number];
+  endPos: [number, number];
+  checkpoints?: readonly [number, number][];
+  walls: ReadonlySet<number>;
+  algorithm: AlgorithmId;
+  engine?: ComputeEngineId;
+}): PathfindingResult {
+  const {
+    rows,
+    cols,
+    startPos,
+    endPos,
+    checkpoints = [],
+    walls,
+    algorithm,
+    engine = 'js-heap',
+  } = params;
+
+  const waypoints: [number, number][] = [startPos, ...checkpoints, endPos];
+  const globalStartIdx = toLinearIndex(startPos[0], startPos[1], cols);
+  const globalEndIdx = toLinearIndex(endPos[0], endPos[1], cols);
+  const checkpointIdxSet = new Set(
+    checkpoints.map(([r, c]) => toLinearIndex(r, c, cols)),
+  );
+
+  let totalKernelTimeMs = 0;
+  let totalKernelTimeUs = 0;
+
+  if (engine === 'rust-wasm' && isRustWasmReady()) {
+    for (let leg = 0; leg < waypoints.length - 1; leg++) {
+      const wasmOut = runRustWasmKernel({
+        rows,
+        cols,
+        startPos: waypoints[leg],
+        endPos: waypoints[leg + 1],
+        walls,
+        algorithm,
+        iterations: 3,
+      });
+      if (wasmOut) {
+        totalKernelTimeMs += wasmOut.kernelTimeMs;
+        totalKernelTimeUs += wasmOut.kernelTimeUs;
+      }
+    }
+  }
+
+  const t0 = performance.now();
+
+  const allExploreSteps: AnimationStep[] = [];
+  const stitchedPathIndices: number[] = [];
+  const combinedConvergenceTrace: number[] = [];
+  const checkpointMilestones: CheckpointMilestone[] = [];
+  const globalOpenedSet = new Set<number>();
+  let allLegsFound = true;
+  let cumulativeGOffset = 0;
+  let globalVisitCounter = 0;
+
+  for (let leg = 0; leg < waypoints.length - 1; leg++) {
+    const legStart = waypoints[leg];
+    const legEnd = waypoints[leg + 1];
+    const legRes = runSingleLegPathfinding({
+      rows,
+      cols,
+      startPos: legStart,
+      endPos: legEnd,
+      walls,
+      algorithm,
+      engine,
+      gCostOffset: cumulativeGOffset,
+      visitOrderOffset: globalVisitCounter,
+    });
+
+    // Collect exploration steps and opened nodes from this leg
+    for (const step of legRes.steps) {
+      if (step.type === 'explore') {
+        for (const op of step.openedNodes) {
+          if (
+            op.idx !== globalStartIdx &&
+            op.idx !== globalEndIdx &&
+            !checkpointIdxSet.has(op.idx)
+          ) {
+            globalOpenedSet.add(op.idx);
+          }
+        }
+        allExploreSteps.push(step);
+        if (step.nodeCost?.visitOrder && step.nodeCost.visitOrder > globalVisitCounter) {
+          globalVisitCounter = step.nodeCost.visitOrder;
+        }
+      }
+    }
+
+    combinedConvergenceTrace.push(...legRes.convergenceTrace);
+
+    if (!legRes.foundPath) {
+      allLegsFound = false;
+      break;
+    }
+
+    // If this leg ended at a Checkpoint (not the final Target), record its milestone!
+    const isCheckpointDestination = leg < waypoints.length - 2;
+    if (isCheckpointDestination) {
+      const cpNumber = leg + 1;
+      const cpIdx = toLinearIndex(legEnd[0], legEnd[1], cols);
+      checkpointMilestones.push({
+        checkpointNumber: cpNumber,
+        cellIdx: cpIdx,
+        explorationStepIndex: combinedConvergenceTrace.length,
+      });
+
+      // Tag the last exploration step of this leg so playback triggers the CP pickup chime & spin!
+      if (allExploreSteps.length > 0) {
+        allExploreSteps[allExploreSteps.length - 1] = {
+          ...allExploreSteps[allExploreSteps.length - 1],
+          reachedCheckpointNumber: cpNumber,
+        };
+      }
+    }
+
+    // Stitch leg pathIndices without duplicating the joint waypoint
+    if (stitchedPathIndices.length === 0) {
+      stitchedPathIndices.push(...legRes.pathIndices);
+    } else {
+      stitchedPathIndices.push(...legRes.pathIndices.slice(1));
+    }
+
+    cumulativeGOffset += Math.max(0, legRes.pathIndices.length - 1);
+  }
+
+  // Build sequential 'path' steps along the full stitched path
+  const allSteps: AnimationStep[] = [...allExploreSteps];
+  if (allLegsFound && stitchedPathIndices.length >= 2) {
+    const totalPathNodes = Math.max(1, stitchedPathIndices.length);
+    stitchedPathIndices.forEach((pIdx, index) => {
+      if (pIdx !== globalStartIdx && pIdx !== globalEndIdx) {
+        const [r, c] = fromLinearIndex(pIdx, cols);
+        const hToFinal = manhattan(r, c, endPos[0], endPos[1]);
+        allSteps.push({
+          type: 'path',
+          nodeIdx: pIdx,
+          state: BoardNodeState.Path,
+          nodeCost: {
+            g: index,
+            h: hToFinal,
+            f: index + hToFinal,
+            pathOrder: index,
+          },
+          openedNodes: [],
+          progress: index / totalPathNodes,
+        });
+      }
+    });
+  }
+
+  const elapsedMs =
+    totalKernelTimeMs > 0 ? totalKernelTimeMs : performance.now() - t0;
+  const elapsedUs =
+    totalKernelTimeUs > 0
+      ? totalKernelTimeUs
+      : Math.max(1, Math.round(elapsedMs * 1000));
+
+  const exploredCount = allExploreSteps.filter(
+    (s) =>
+      s.nodeIdx !== globalStartIdx &&
+      s.nodeIdx !== globalEndIdx &&
+      !checkpointIdxSet.has(s.nodeIdx),
+  ).length;
+
+  const pathLength = allLegsFound
+    ? Math.max(0, stitchedPathIndices.length - 1)
+    : 0;
+  const remainingOpenCount = Math.max(
+    0,
+    globalOpenedSet.size - exploredCount,
+  );
+  const efficiencyPct =
+    exploredCount > 0
+      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
+      : 0;
+
+  return {
+    algorithm,
+    engine,
+    steps: allSteps,
+    pathIndices: allLegsFound ? stitchedPathIndices : [],
+    foundPath: allLegsFound,
+    exploredCount,
+    totalOpenedCount: globalOpenedSet.size,
+    remainingOpenCount,
+    pathLength,
+    wallCount: walls.size,
+    efficiencyPct,
+    computeTimeMs: Number(elapsedMs.toFixed(3)),
+    computeTimeUs: elapsedUs,
+    convergenceTrace: combinedConvergenceTrace,
+    checkpointMilestones,
+  };
+}
+
+/**
+ * Single-leg pathfinding solver between a single `(startPos, endPos)` pair
+ */
+function runSingleLegPathfinding(params: {
   rows: number;
   cols: number;
   startPos: [number, number];
   endPos: [number, number];
   walls: ReadonlySet<number>;
   algorithm: AlgorithmId;
-}): PathfindingResult {
-  const t0 = performance.now();
-  const { rows, cols, startPos, endPos, walls, algorithm } = params;
+  engine: ComputeEngineId;
+  gCostOffset: number;
+  visitOrderOffset: number;
+}): {
+  steps: AnimationStep[];
+  pathIndices: number[];
+  foundPath: boolean;
+  convergenceTrace: number[];
+} {
+  const {
+    rows,
+    cols,
+    startPos,
+    endPos,
+    walls,
+    algorithm,
+    engine,
+    gCostOffset,
+    visitOrderOffset,
+  } = params;
+
+  const useBinaryHeap = engine !== 'js-array';
   const totalCells = rows * cols;
   const startIdx = toLinearIndex(startPos[0], startPos[1], cols);
   const endIdx = toLinearIndex(endPos[0], endPos[1], cols);
@@ -234,7 +762,7 @@ export function runPathfindingAlgorithm(params: {
   };
 
   if (algorithm === 'bidirectional') {
-    return runBidirectionalBfs({
+    return runSingleLegBidirectionalBfs({
       rows,
       cols,
       startPos,
@@ -242,26 +770,26 @@ export function runPathfindingAlgorithm(params: {
       startIdx,
       endIdx,
       walls,
-      t0,
+      gCostOffset,
+      visitOrderOffset,
       computeProgress,
     });
   }
 
   if (algorithm === 'dfs') {
-    return runDfs({
+    return runSingleLegDfs({
       rows,
       cols,
-      startPos,
       endPos,
       startIdx,
       endIdx,
       walls,
-      t0,
+      gCostOffset,
+      visitOrderOffset,
       computeProgress,
     });
   }
 
-  // Unified Priority / FIFO search for A*, Dijkstra, BFS, Greedy Best-First
   const gScore = new Float64Array(totalCells).fill(Number.POSITIVE_INFINITY);
   const fScore = new Float64Array(totalCells).fill(Number.POSITIVE_INFINITY);
   const hScore = new Int32Array(totalCells).fill(0);
@@ -272,22 +800,30 @@ export function runPathfindingAlgorithm(params: {
   const startH = manhattan(startPos[0], startPos[1], endPos[0], endPos[1]);
   gScore[startIdx] = 0;
   hScore[startIdx] = startH;
-  fScore[startIdx] =
+  const initialF =
     algorithm === 'astar' || algorithm === 'greedy' ? startH : 0;
+  fScore[startIdx] = initialF;
 
   const openList: number[] = [startIdx];
+  let bfsHead = 0;
   inOpen[startIdx] = 1;
+
+  if (useBinaryHeap && algorithm !== 'bfs') {
+    sharedJsMinHeap.clear(totalCells);
+    sharedJsMinHeap.pushOrUpdate(startIdx, initialF, 1);
+  }
 
   const steps: AnimationStep[] = [];
   const convergenceTrace: number[] = [];
-  const openedSet = new Set<number>();
   let foundPath = false;
-  let discoveryOrder = 0;
-  let visitCounter = 0;
+  let discoveryOrder = 1;
+  let visitCounter = visitOrderOffset;
   const orderTie = new Int32Array(totalCells);
+  orderTie[startIdx] = 1;
 
   const buildCostInfo = (idx: number, vOrder?: number): NodeCostInfo => {
-    const g = Number.isFinite(gScore[idx]) ? Math.round(gScore[idx]) : 0;
+    const rawG = Number.isFinite(gScore[idx]) ? Math.round(gScore[idx]) : 0;
+    const g = rawG + gCostOffset;
     const h = hScore[idx];
     const f =
       algorithm === 'astar'
@@ -303,11 +839,19 @@ export function runPathfindingAlgorithm(params: {
     };
   };
 
-  while (openList.length > 0) {
+  while (
+    algorithm === 'bfs'
+      ? bfsHead < openList.length
+      : useBinaryHeap
+        ? sharedJsMinHeap.size > 0
+        : openList.length > 0
+  ) {
     let currIdx = -1;
 
     if (algorithm === 'bfs') {
-      currIdx = openList.shift()!;
+      currIdx = useBinaryHeap ? openList[bfsHead++] : openList.shift()!;
+    } else if (useBinaryHeap) {
+      currIdx = sharedJsMinHeap.popMin();
     } else {
       let bestPos = 0;
       let bestIdx = openList[0];
@@ -330,7 +874,7 @@ export function runPathfindingAlgorithm(params: {
       openList.splice(bestPos, 1);
     }
 
-    if (closed[currIdx]) continue;
+    if (currIdx === -1 || closed[currIdx]) continue;
     closed[currIdx] = 1;
 
     const [cr, cc] = fromLinearIndex(currIdx, cols);
@@ -367,7 +911,6 @@ export function runPathfindingAlgorithm(params: {
               idx: nIdx,
               cost: buildCostInfo(nIdx),
             });
-            openedSet.add(nIdx);
           }
         }
       } else if (tentativeG < gScore[nIdx]) {
@@ -383,27 +926,29 @@ export function runPathfindingAlgorithm(params: {
           endPos[1],
         );
 
+        let fVal = tentativeG + tie * 0.1;
         if (algorithm === 'astar') {
-          fScore[nIdx] = tentativeG + h + tie;
+          fVal = tentativeG + h + tie;
         } else if (algorithm === 'greedy') {
-          fScore[nIdx] = h + tie;
-        } else {
-          // Dijkstra
-          fScore[nIdx] = tentativeG + tie * 0.1;
+          fVal = h + tie;
         }
+        fScore[nIdx] = fVal;
 
-        if (!inOpen[nIdx]) {
+        discoveryOrder += 1;
+        if (useBinaryHeap) {
+          sharedJsMinHeap.pushOrUpdate(nIdx, fVal, discoveryOrder);
           inOpen[nIdx] = 1;
-          discoveryOrder += 1;
+        } else if (!inOpen[nIdx]) {
+          inOpen[nIdx] = 1;
           orderTie[nIdx] = discoveryOrder;
           openList.push(nIdx);
         }
+
         if (nIdx !== startIdx && nIdx !== endIdx) {
           newlyOpened.push({
             idx: nIdx,
             cost: buildCostInfo(nIdx),
           });
-          openedSet.add(nIdx);
         }
       }
     }
@@ -411,7 +956,7 @@ export function runPathfindingAlgorithm(params: {
     if (currIdx !== startIdx && currIdx !== endIdx) {
       visitCounter += 1;
       const ringState =
-        Math.round(gScore[currIdx]) % 6 === 0
+        Math.round(gScore[currIdx] + gCostOffset) % 6 === 0
           ? BoardNodeState.Explored_2
           : BoardNodeState.Explored_1;
       steps.push({
@@ -428,14 +973,13 @@ export function runPathfindingAlgorithm(params: {
         nodeIdx: currIdx,
         state:
           currIdx === startIdx ? BoardNodeState.Start : BoardNodeState.End,
-        nodeCost: buildCostInfo(currIdx, 0),
+        nodeCost: buildCostInfo(currIdx, visitCounter),
         openedNodes: newlyOpened,
         progress: computeProgress(currIdx),
       });
     }
   }
 
-  // Reconstruct shortest path from Start -> End
   const pathIndices: number[] = [];
   if (foundPath) {
     let trace = endIdx;
@@ -445,66 +989,32 @@ export function runPathfindingAlgorithm(params: {
       trace = parent[trace];
     }
     pathIndices.reverse();
-
-    const innerLen = Math.max(1, pathIndices.length);
-    pathIndices.forEach((pIdx, index) => {
-      if (pIdx !== startIdx && pIdx !== endIdx) {
-        const baseCost = buildCostInfo(pIdx);
-        steps.push({
-          type: 'path',
-          nodeIdx: pIdx,
-          state: BoardNodeState.Path,
-          nodeCost: {
-            ...baseCost,
-            pathOrder: index,
-          },
-          openedNodes: [],
-          progress: index / innerLen,
-        });
-      }
-    });
   }
 
-  const elapsedMs = performance.now() - t0;
-  const exploredCount = steps.filter(
-    (s) =>
-      s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
-  ).length;
-  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
-  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
-  const efficiencyPct =
-    exploredCount > 0
-      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
-      : 0;
-
   return {
-    algorithm,
     steps,
     pathIndices,
     foundPath,
-    exploredCount,
-    totalOpenedCount: openedSet.size,
-    remainingOpenCount,
-    pathLength,
-    wallCount: walls.size,
-    efficiencyPct,
-    computeTimeMs: Number(elapsedMs.toFixed(3)),
-    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
     convergenceTrace,
   };
 }
 
-function runDfs(params: {
+function runSingleLegDfs(params: {
   rows: number;
   cols: number;
-  startPos: [number, number];
   endPos: [number, number];
   startIdx: number;
   endIdx: number;
   walls: ReadonlySet<number>;
-  t0: number;
+  gCostOffset: number;
+  visitOrderOffset: number;
   computeProgress: (idx: number) => number;
-}): PathfindingResult {
+}): {
+  steps: AnimationStep[];
+  pathIndices: number[];
+  foundPath: boolean;
+  convergenceTrace: number[];
+} {
   const {
     rows,
     cols,
@@ -512,7 +1022,8 @@ function runDfs(params: {
     startIdx,
     endIdx,
     walls,
-    t0,
+    gCostOffset,
+    visitOrderOffset,
     computeProgress,
   } = params;
   const totalCells = rows * cols;
@@ -522,13 +1033,12 @@ function runDfs(params: {
   const stack: number[] = [startIdx];
   const steps: AnimationStep[] = [];
   const convergenceTrace: number[] = [];
-  const openedSet = new Set<number>();
   let foundPath = false;
-  let visitCounter = 0;
+  let visitCounter = visitOrderOffset;
 
   const makeCost = (idx: number, vOrder?: number): NodeCostInfo => {
     const [r, c] = fromLinearIndex(idx, cols);
-    const g = depthArr[idx];
+    const g = depthArr[idx] + gCostOffset;
     const h = manhattan(r, c, endPos[0], endPos[1]);
     return { g, h, f: g, visitOrder: vOrder };
   };
@@ -561,7 +1071,6 @@ function runDfs(params: {
       stack.push(nIdx);
       if (nIdx !== startIdx && nIdx !== endIdx) {
         newlyOpened.push({ idx: nIdx, cost: makeCost(nIdx) });
-        openedSet.add(nIdx);
       }
     }
 
@@ -592,57 +1101,17 @@ function runDfs(params: {
       trace = parent[trace];
     }
     pathIndices.reverse();
-
-    const innerLen = Math.max(1, pathIndices.length);
-    pathIndices.forEach((pIdx, index) => {
-      if (pIdx !== startIdx && pIdx !== endIdx) {
-        steps.push({
-          type: 'path',
-          nodeIdx: pIdx,
-          state: BoardNodeState.Path,
-          nodeCost: {
-            ...makeCost(pIdx),
-            g: index,
-            f: index,
-            pathOrder: index,
-          },
-          openedNodes: [],
-          progress: index / innerLen,
-        });
-      }
-    });
   }
 
-  const elapsedMs = performance.now() - t0;
-  const exploredCount = steps.filter(
-    (s) =>
-      s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
-  ).length;
-  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
-  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
-  const efficiencyPct =
-    exploredCount > 0
-      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
-      : 0;
-
   return {
-    algorithm: 'dfs',
     steps,
     pathIndices,
     foundPath,
-    exploredCount,
-    totalOpenedCount: openedSet.size,
-    remainingOpenCount,
-    pathLength,
-    wallCount: walls.size,
-    efficiencyPct,
-    computeTimeMs: Number(elapsedMs.toFixed(3)),
-    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
     convergenceTrace,
   };
 }
 
-function runBidirectionalBfs(params: {
+function runSingleLegBidirectionalBfs(params: {
   rows: number;
   cols: number;
   startPos: [number, number];
@@ -650,9 +1119,15 @@ function runBidirectionalBfs(params: {
   startIdx: number;
   endIdx: number;
   walls: ReadonlySet<number>;
-  t0: number;
+  gCostOffset: number;
+  visitOrderOffset: number;
   computeProgress: (idx: number, target?: [number, number]) => number;
-}): PathfindingResult {
+}): {
+  steps: AnimationStep[];
+  pathIndices: number[];
+  foundPath: boolean;
+  convergenceTrace: number[];
+} {
   const {
     rows,
     cols,
@@ -661,7 +1136,8 @@ function runBidirectionalBfs(params: {
     startIdx,
     endIdx,
     walls,
-    t0,
+    gCostOffset,
+    visitOrderOffset,
     computeProgress,
   } = params;
   const totalCells = rows * cols;
@@ -675,32 +1151,32 @@ function runBidirectionalBfs(params: {
 
   const queueA: number[] = [startIdx];
   const queueB: number[] = [endIdx];
+  let headA = 0;
+  let headB = 0;
   visitedA[startIdx] = 1;
   visitedB[endIdx] = 1;
 
   const steps: AnimationStep[] = [];
   const convergenceTrace: number[] = [];
-  const openedSet = new Set<number>();
   let meetIdx = -1;
-  let visitCounter = 0;
+  let visitCounter = visitOrderOffset;
 
   const makeCostA = (idx: number, vOrder?: number): NodeCostInfo => {
     const [r, c] = fromLinearIndex(idx, cols);
-    const g = distA[idx];
+    const g = distA[idx] + gCostOffset;
     const h = manhattan(r, c, endPos[0], endPos[1]);
     return { g, h, f: g, visitOrder: vOrder };
   };
 
   const makeCostB = (idx: number, vOrder?: number): NodeCostInfo => {
     const [r, c] = fromLinearIndex(idx, cols);
-    const g = distB[idx];
+    const g = distB[idx] + gCostOffset;
     const h = manhattan(r, c, startPos[0], startPos[1]);
     return { g, h, f: g, visitOrder: vOrder };
   };
 
-  while (queueA.length > 0 && queueB.length > 0) {
-    // Step from Start frontier (Explored_1)
-    const currA = queueA.shift()!;
+  while (headA < queueA.length && headB < queueB.length) {
+    const currA = queueA[headA++];
     const [ar, ac] = fromLinearIndex(currA, cols);
     const openedA: { idx: number; cost: NodeCostInfo }[] = [];
 
@@ -718,7 +1194,6 @@ function runBidirectionalBfs(params: {
         queueA.push(nIdx);
         if (nIdx !== startIdx && nIdx !== endIdx) {
           openedA.push({ idx: nIdx, cost: makeCostA(nIdx) });
-          openedSet.add(nIdx);
         }
       }
       if (visitedB[nIdx] && meetIdx === -1) {
@@ -742,8 +1217,7 @@ function runBidirectionalBfs(params: {
 
     if (meetIdx !== -1) break;
 
-    // Step from Target frontier (Explored_2)
-    const currB = queueB.shift()!;
+    const currB = queueB[headB++];
     const [br, bc] = fromLinearIndex(currB, cols);
     const openedB: { idx: number; cost: NodeCostInfo }[] = [];
 
@@ -761,7 +1235,6 @@ function runBidirectionalBfs(params: {
         queueB.push(nIdx);
         if (nIdx !== startIdx && nIdx !== endIdx) {
           openedB.push({ idx: nIdx, cost: makeCostB(nIdx) });
-          openedSet.add(nIdx);
         }
       }
       if (visitedA[nIdx] && meetIdx === -1) {
@@ -808,93 +1281,218 @@ function runBidirectionalBfs(params: {
     }
 
     pathIndices.push(...firstHalf, ...secondHalf);
-    const innerLen = Math.max(1, pathIndices.length);
-    pathIndices.forEach((pIdx, index) => {
-      if (pIdx !== startIdx && pIdx !== endIdx) {
-        steps.push({
-          type: 'path',
-          nodeIdx: pIdx,
-          state: BoardNodeState.Path,
-          nodeCost: {
-            ...makeCostA(pIdx),
-            g: index,
-            f: index,
-            pathOrder: index,
-          },
-          openedNodes: [],
-          progress: index / innerLen,
-        });
-      }
-    });
   }
 
-  const elapsedMs = performance.now() - t0;
-  const exploredCount = steps.filter(
-    (s) =>
-      s.type === 'explore' && s.nodeIdx !== startIdx && s.nodeIdx !== endIdx,
-  ).length;
-  const pathLength = foundPath ? Math.max(0, pathIndices.length - 1) : 0;
-  const remainingOpenCount = Math.max(0, openedSet.size - exploredCount);
-  const efficiencyPct =
-    exploredCount > 0
-      ? Number(Math.min(100, (pathLength / exploredCount) * 100).toFixed(1))
-      : 0;
-
   return {
-    algorithm: 'bidirectional',
     steps,
     pathIndices,
     foundPath,
-    exploredCount,
-    totalOpenedCount: openedSet.size,
-    remainingOpenCount,
-    pathLength,
-    wallCount: walls.size,
-    efficiencyPct,
-    computeTimeMs: Number(elapsedMs.toFixed(3)),
-    computeTimeUs: Math.max(1, Math.round(elapsedMs * 1000)),
     convergenceTrace,
   };
 }
 
 /**
- * Runs all 6 algorithms across the exact same board layout & walls for direct ECharts comparison.
- * Performs 5 warm-up + measurement iterations per algorithm for stable sub-millisecond timing.
+ * Runs all 6 algorithms across the exact same board layout, walls, and sequential Checkpoints,
+ * benchmarking JS Linear Array vs JS Binary Min-Heap vs Rust Wasm side-by-side.
  */
 export function runAllAlgorithmsBenchmark(params: {
   rows: number;
   cols: number;
   startPos: [number, number];
   endPos: [number, number];
+  checkpoints?: readonly [number, number][];
   walls: ReadonlySet<number>;
+  engine?: ComputeEngineId;
 }): Record<AlgorithmId, PathfindingResult> {
+  const { engine = 'js-heap', checkpoints = [], ...rest } = params;
   const results = {} as Record<AlgorithmId, PathfindingResult>;
   const iterations = 5;
+  const wasmReady = isRustWasmReady();
+  const waypoints: [number, number][] = [
+    rest.startPos,
+    ...checkpoints,
+    rest.endPos,
+  ];
 
   for (const algo of ALGORITHMS) {
-    let lastRes: PathfindingResult | null = null;
-    const tStart = performance.now();
-    for (let k = 0; k < iterations; k++) {
-      lastRes = runPathfindingAlgorithm({
-        ...params,
-        algorithm: algo.id,
-      });
+    const baseRes = runPathfindingAlgorithm({
+      ...rest,
+      checkpoints,
+      algorithm: algo.id,
+      engine,
+    });
+
+    const arrayTiming = runPureJsKernel({
+      ...rest,
+      checkpoints,
+      algorithm: algo.id,
+      useBinaryHeap: false,
+      iterations,
+    });
+
+    const heapTiming = runPureJsKernel({
+      ...rest,
+      checkpoints,
+      algorithm: algo.id,
+      useBinaryHeap: true,
+      iterations,
+    });
+
+    let rustWasmUs: number | null = null;
+    if (wasmReady) {
+      let totalWasmUs = 0;
+      for (let leg = 0; leg < waypoints.length - 1; leg++) {
+        const wasmOut = runRustWasmKernel({
+          rows: rest.rows,
+          cols: rest.cols,
+          startPos: waypoints[leg],
+          endPos: waypoints[leg + 1],
+          walls: rest.walls,
+          algorithm: algo.id,
+          iterations,
+        });
+        if (wasmOut) {
+          totalWasmUs += wasmOut.kernelTimeUs;
+        }
+      }
+      if (totalWasmUs > 0) {
+        rustWasmUs = totalWasmUs;
+      }
     }
-    const avgMs = (performance.now() - tStart) / iterations;
-    if (lastRes) {
-      results[algo.id] = {
-        ...lastRes,
-        computeTimeMs: Number(avgMs.toFixed(3)),
-        computeTimeUs: Math.max(1, Math.round(avgMs * 1000)),
-      };
-    }
+
+    const activeUs =
+      engine === 'rust-wasm' && rustWasmUs !== null
+        ? rustWasmUs
+        : engine === 'js-array'
+          ? arrayTiming.computeTimeUs
+          : heapTiming.computeTimeUs;
+
+    results[algo.id] = {
+      ...baseRes,
+      computeTimeUs: activeUs,
+      computeTimeMs: Number((activeUs / 1000).toFixed(3)),
+      engineTimings: {
+        jsArrayUs: arrayTiming.computeTimeUs,
+        jsHeapUs: heapTiming.computeTimeUs,
+        rustWasmUs,
+      },
+    };
   }
 
   return results;
 }
 
 /**
- * Generates random scattered walls while keeping Start and End and their immediate neighbors clear.
+ * High-Scale Headless Stress Benchmark (e.g. 120×120 = 14,400 nodes)
+ */
+export function runHighScaleEngineStressTest(gridSide = 120): {
+  gridLabel: string;
+  totalNodes: number;
+  wallCount: number;
+  entries: {
+    algorithm: AlgorithmId;
+    shortName: string;
+    usesBinaryHeap: boolean;
+    exploredCount: number;
+    jsArrayUs: number;
+    jsHeapUs: number;
+    rustWasmUs: number | null;
+    heapSpeedupX: number;
+    rustSpeedupX: number | null;
+  }[];
+} {
+  const rows = gridSide;
+  const cols = gridSide;
+  const startPos: [number, number] = [2, 2];
+  const endPos: [number, number] = [rows - 3, cols - 3];
+
+  const walls = new Set<number>();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (
+        manhattan(r, c, startPos[0], startPos[1]) <= 2 ||
+        manhattan(r, c, endPos[0], endPos[1]) <= 2
+      ) {
+        continue;
+      }
+      const hash = ((r * 73856093) ^ (c * 19349663)) >>> 0;
+      if (hash % 100 < 23) {
+        walls.add(r * cols + c);
+      }
+    }
+  }
+
+  const wasmReady = isRustWasmReady();
+  const entries = ALGORITHMS.map((meta) => {
+    const arrayRun = runPureJsKernel({
+      rows,
+      cols,
+      startPos,
+      endPos,
+      walls,
+      algorithm: meta.id,
+      useBinaryHeap: false,
+      iterations: 3,
+    });
+
+    const heapRun = runPureJsKernel({
+      rows,
+      cols,
+      startPos,
+      endPos,
+      walls,
+      algorithm: meta.id,
+      useBinaryHeap: true,
+      iterations: 3,
+    });
+
+    let rustWasmUs: number | null = null;
+    if (wasmReady) {
+      const wOut = runRustWasmKernel({
+        rows,
+        cols,
+        startPos,
+        endPos,
+        walls,
+        algorithm: meta.id,
+        iterations: 3,
+      });
+      if (wOut) {
+        rustWasmUs = wOut.kernelTimeUs;
+      }
+    }
+
+    const heapSpeedupX = Number(
+      (arrayRun.computeTimeUs / Math.max(1, heapRun.computeTimeUs)).toFixed(2),
+    );
+    const rustSpeedupX =
+      rustWasmUs !== null
+        ? Number((arrayRun.computeTimeUs / Math.max(1, rustWasmUs)).toFixed(2))
+        : null;
+
+    return {
+      algorithm: meta.id,
+      shortName: meta.shortName,
+      usesBinaryHeap: meta.usesBinaryHeap,
+      exploredCount: heapRun.exploredCount,
+      jsArrayUs: arrayRun.computeTimeUs,
+      jsHeapUs: heapRun.computeTimeUs,
+      rustWasmUs,
+      heapSpeedupX,
+      rustSpeedupX,
+    };
+  });
+
+  return {
+    gridLabel: `${cols}×${rows}`,
+    totalNodes: rows * cols,
+    wallCount: walls.size,
+    entries,
+  };
+}
+
+/**
+ * Generates random scattered walls while keeping Start, Target, and Checkpoints clear.
  */
 export function generateRandomWalls(
   rows: number,
@@ -902,6 +1500,7 @@ export function generateRandomWalls(
   startPos: [number, number],
   endPos: [number, number],
   density = 0.27,
+  checkpoints: readonly [number, number][] = [],
 ): Set<number> {
   const walls = new Set<number>();
   for (let r = 0; r < rows; r++) {
@@ -909,6 +1508,9 @@ export function generateRandomWalls(
       const distStart = manhattan(r, c, startPos[0], startPos[1]);
       const distEnd = manhattan(r, c, endPos[0], endPos[1]);
       if (distStart <= 1 || distEnd <= 1) continue;
+      if (checkpoints.some(([cr, cc]) => manhattan(r, c, cr, cc) <= 1)) {
+        continue;
+      }
       if (Math.random() < density) {
         walls.add(toLinearIndex(r, c, cols));
       }
@@ -925,14 +1527,18 @@ export function generateRecursiveDivisionMaze(
   cols: number,
   startPos: [number, number],
   endPos: [number, number],
+  checkpoints: readonly [number, number][] = [],
 ): Set<number> {
   const walls = new Set<number>();
-  const startIdx = toLinearIndex(startPos[0], startPos[1], cols);
-  const endIdx = toLinearIndex(endPos[0], endPos[1], cols);
+  const protectedIndices = new Set<number>([
+    toLinearIndex(startPos[0], startPos[1], cols),
+    toLinearIndex(endPos[0], endPos[1], cols),
+    ...checkpoints.map(([r, c]) => toLinearIndex(r, c, cols)),
+  ]);
 
   const addWallSafe = (r: number, c: number) => {
     const idx = toLinearIndex(r, c, cols);
-    if (idx !== startIdx && idx !== endIdx) {
+    if (!protectedIndices.has(idx)) {
       walls.add(idx);
     }
   };
@@ -1010,7 +1616,7 @@ export function generateRecursiveDivisionMaze(
 
   divide(1, rows - 2, 1, cols - 2);
 
-  for (const [posR, posC] of [startPos, endPos]) {
+  for (const [posR, posC] of [startPos, endPos, ...checkpoints]) {
     walls.delete(toLinearIndex(posR, posC, cols));
     for (const [dr, dc] of DIRS) {
       const nr = posR + dr;
@@ -1026,22 +1632,26 @@ export function generateRecursiveDivisionMaze(
 }
 
 /**
- * Generates an architectural spiral obstacle course great for comparing Greedy vs A* vs BFS
+ * Generates an architectural spiral obstacle course
  */
 export function generateSpiralWalls(
   rows: number,
   cols: number,
   startPos: [number, number],
   endPos: [number, number],
+  checkpoints: readonly [number, number][] = [],
 ): Set<number> {
   const walls = new Set<number>();
-  const startIdx = toLinearIndex(startPos[0], startPos[1], cols);
-  const endIdx = toLinearIndex(endPos[0], endPos[1], cols);
+  const protectedIndices = new Set<number>([
+    toLinearIndex(startPos[0], startPos[1], cols),
+    toLinearIndex(endPos[0], endPos[1], cols),
+    ...checkpoints.map(([r, c]) => toLinearIndex(r, c, cols)),
+  ]);
 
   const addSafe = (r: number, c: number) => {
     if (r < 0 || r >= rows || c < 0 || c >= cols) return;
     const idx = toLinearIndex(r, c, cols);
-    if (idx !== startIdx && idx !== endIdx) {
+    if (!protectedIndices.has(idx)) {
       walls.add(idx);
     }
   };

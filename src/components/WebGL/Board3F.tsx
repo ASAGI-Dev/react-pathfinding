@@ -25,11 +25,13 @@ import {
 } from '../../utils/pathfinding';
 import { soundEngine } from '../../utils/sound-engine';
 import { THEMES } from '../../utils/themes';
+import { initRustWasmEngine } from '../../utils/wasm-bridge';
 
 import {
   type AlgorithmId,
   BoardNodeState,
   type CameraMode,
+  type ComputeEngineId,
   type DrawTool,
   type NodeLabelMode,
   type RunStatus,
@@ -52,7 +54,8 @@ const GRID_PRESETS: readonly GridPreset[] = [
   { id: 'small', label: '16×10', rows: 10, cols: 16 },
   { id: 'standard', label: '22×14', rows: 14, cols: 22 },
   { id: 'large', label: '32×20', rows: 20, cols: 32 },
-  { id: 'massive', label: '44×26 (GPU)', rows: 26, cols: 44 },
+  { id: 'massive', label: '44×26', rows: 26, cols: 44 },
+  { id: 'ultra', label: '60×34 (2K GPU)', rows: 34, cols: 60 },
 ] as const;
 
 const SPEED_CONFIG: Record<
@@ -70,6 +73,30 @@ const LABEL_MODES: readonly { id: NodeLabelMode; label: string }[] = [
   { id: 'order', label: 'Order #' },
   { id: 'path', label: 'Path Steps' },
   { id: 'off', label: 'Off' },
+] as const;
+
+const ENGINE_OPTIONS: readonly {
+  id: ComputeEngineId;
+  label: string;
+  title: string;
+}[] = [
+  {
+    id: 'rust-wasm',
+    label: '🦀 Rust Wasm',
+    title:
+      'Zero-Copy WebAssembly + Flat Binary Min-Heap compiled from rust-pathfinding/src/lib.rs',
+  },
+  {
+    id: 'js-heap',
+    label: '⚡ JS Binary Heap',
+    title:
+      'V8 TypedArray Flat Binary Min-Heap O(log N) (Sebastian Lague Heap Optimization)',
+  },
+  {
+    id: 'js-array',
+    label: 'JS Array O(N)',
+    title: 'Baseline O(N) linear array scan + splice',
+  },
 ] as const;
 
 interface CameraRigProps {
@@ -114,6 +141,13 @@ const Board3F: React.FC = () => {
     Math.min(cols - 2, Math.floor(cols * 0.84)),
   ]);
 
+  // Sequential Checkpoints (CP 1, CP 2, ... CP N) visited in order before Target
+  const [checkpoints, setCheckpoints] = useState<[number, number][]>([]);
+  const [checkpointBurstTrigger, setCheckpointBurstTrigger] = useState<{
+    cpNumber: number;
+    nonce: number;
+  } | null>(null);
+
   const [walls, setWalls] = useState<Set<number>>(() => new Set());
   const [visualStates, setVisualStates] = useState<
     Map<number, TBoardNodeState>
@@ -124,6 +158,9 @@ const Board3F: React.FC = () => {
   const [trackedPath, setTrackedPath] = useState<number[]>([]);
 
   const [algorithm, setAlgorithm] = useState<AlgorithmId>('astar');
+  const [computeEngine, setComputeEngine] =
+    useState<ComputeEngineId>('rust-wasm');
+  const [wasmReady, setWasmReady] = useState<boolean>(false);
   const [runStatus, setRunStatus] = useState<RunStatus>('idle');
   const [speed, setSpeed] = useState<SpeedId>('normal');
   const [labelMode, setLabelMode] = useState<NodeLabelMode>('cost');
@@ -143,6 +180,17 @@ const Board3F: React.FC = () => {
   const [benchmarkResults, setBenchmarkResults] = useState<
     Partial<Record<AlgorithmId, PathfindingResult>>
   >({});
+
+  // Load `/wasm/rust_pathfinding.wasm` on mount
+  useEffect(() => {
+    void initRustWasmEngine().then((exports) => {
+      if (exports) {
+        setWasmReady(true);
+      } else {
+        setComputeEngine('js-heap');
+      }
+    });
+  }, []);
 
   // Synchronous playback state refs
   const stepsRef = useRef<AnimationStep[]>([]);
@@ -177,7 +225,6 @@ const Board3F: React.FC = () => {
     [algorithm],
   );
 
-  // Build 3D multi-algorithm comparison path overlays when showAllPaths3D is active
   const comparisonPaths = useMemo<ComparisonPathOverlay[]>(() => {
     if (!showAllPaths3D) return [];
     const list: ComparisonPathOverlay[] = [];
@@ -195,7 +242,6 @@ const Board3F: React.FC = () => {
     return list;
   }, [showAllPaths3D, benchmarkResults]);
 
-  // Clear exploration & path states (keeps walls intact)
   const clearPathOverlay = useCallback((playSfx = false) => {
     stepsRef.current = [];
     fullPathIndicesRef.current = [];
@@ -222,7 +268,6 @@ const Board3F: React.FC = () => {
     }
   }, []);
 
-  // Synchronously advance from stepCursorRef.current up to targetStepIndex
   const applyStepsUpTo = useCallback(
     (targetStepIndex: number, playAudio: boolean) => {
       const steps = stepsRef.current;
@@ -235,11 +280,16 @@ const Board3F: React.FC = () => {
       const vMap = visualStatesRef.current;
       const cMap = nodeCostsRef.current;
       let latestStep: AnimationStep | null = null;
+      let newlyReachedCpNumber: number | null = null;
 
       for (let i = fromCursor; i < toCursor; i++) {
         const step = steps[i];
         if (!step) continue;
         latestStep = step;
+
+        if (step.reachedCheckpointNumber) {
+          newlyReachedCpNumber = step.reachedCheckpointNumber;
+        }
 
         for (const opened of step.openedNodes) {
           if (opened.idx === startIdx || opened.idx === endIdx) continue;
@@ -275,6 +325,16 @@ const Board3F: React.FC = () => {
 
       stepCursorRef.current = toCursor;
 
+      if (newlyReachedCpNumber !== null) {
+        setCheckpointBurstTrigger({
+          cpNumber: newlyReachedCpNumber,
+          nonce: performance.now(),
+        });
+        if (playAudio) {
+          soundEngine.playCheckpointReached(newlyReachedCpNumber);
+        }
+      }
+
       if (
         toCursor >= steps.length &&
         foundPathRef.current &&
@@ -289,7 +349,7 @@ const Board3F: React.FC = () => {
         }
       }
 
-      if (playAudio && latestStep) {
+      if (playAudio && latestStep && newlyReachedCpNumber === null) {
         if (latestStep.type === 'path') {
           const totalPathSteps = Math.max(
             1,
@@ -344,12 +404,10 @@ const Board3F: React.FC = () => {
         setRunStatus('finished');
         soundEngine.playFinished(foundPathRef.current);
 
-        // Trigger the Coin-Collect Donut Jump & Green Target Glow Celebration!
         if (foundPathRef.current) {
           setCelebrationTrigger((c) => c + 1);
         }
 
-        // Record this run into the ECharts Benchmark store
         const finishedRes = activeRunResultRef.current;
         if (finishedRes) {
           setBenchmarkResults((prev) => ({
@@ -362,7 +420,6 @@ const Board3F: React.FC = () => {
     [startPos, endPos, cols],
   );
 
-  // Instant-preview a specific PathfindingResult on the 3D board
   const displayResultInstantly = useCallback(
     (result: PathfindingResult) => {
       stepsRef.current = result.steps;
@@ -388,15 +445,16 @@ const Board3F: React.FC = () => {
     [applyStepsUpTo],
   );
 
-  // Start or Restart the pathfinding visualization
   const startNewRun = useCallback(() => {
     const result = runPathfindingAlgorithm({
       rows,
       cols,
       startPos,
       endPos,
+      checkpoints,
       walls,
       algorithm,
+      engine: computeEngine,
     });
 
     stepsRef.current = result.steps;
@@ -427,16 +485,28 @@ const Board3F: React.FC = () => {
 
     soundEngine.playStart();
     setRunStatus('running');
-  }, [rows, cols, startPos, endPos, walls, algorithm, speed, applyStepsUpTo]);
+  }, [
+    rows,
+    cols,
+    startPos,
+    endPos,
+    checkpoints,
+    walls,
+    algorithm,
+    computeEngine,
+    speed,
+    applyStepsUpTo,
+  ]);
 
-  // Run all 6 algorithms across the current board & open the ECharts Benchmark Drawer
   const handleRunAllBenchmark = useCallback(() => {
     const allResults = runAllAlgorithmsBenchmark({
       rows,
       cols,
       startPos,
       endPos,
+      checkpoints,
       walls,
+      engine: computeEngine,
     });
     setBenchmarkResults(allResults);
     setIsBenchmarkOpen(true);
@@ -445,9 +515,18 @@ const Board3F: React.FC = () => {
     if (activeRes) {
       displayResultInstantly(activeRes);
     }
-  }, [rows, cols, startPos, endPos, walls, algorithm, displayResultInstantly]);
+  }, [
+    rows,
+    cols,
+    startPos,
+    endPos,
+    checkpoints,
+    walls,
+    computeEngine,
+    algorithm,
+    displayResultInstantly,
+  ]);
 
-  // Preview any algorithm from the Benchmark Drawer on the 3D board
   const handlePreviewAlgorithm = useCallback(
     (algoId: AlgorithmId) => {
       setAlgorithm(algoId);
@@ -460,8 +539,10 @@ const Board3F: React.FC = () => {
           cols,
           startPos,
           endPos,
+          checkpoints,
           walls,
           algorithm: algoId,
+          engine: computeEngine,
         });
         setBenchmarkResults((prev) => ({
           ...prev,
@@ -477,11 +558,12 @@ const Board3F: React.FC = () => {
       cols,
       startPos,
       endPos,
+      checkpoints,
       walls,
+      computeEngine,
     ],
   );
 
-  // Primary Start / Stop / Resume / Restart button handler
   const handlePrimaryAction = useCallback(() => {
     if (runStatus === 'idle' || runStatus === 'finished') {
       startNewRun();
@@ -494,7 +576,6 @@ const Board3F: React.FC = () => {
     }
   }, [runStatus, startNewRun]);
 
-  // Single step forward when paused or idle
   const handleStepForward = useCallback(() => {
     if (runStatus === 'idle' || runStatus === 'finished') {
       const result = runPathfindingAlgorithm({
@@ -502,8 +583,10 @@ const Board3F: React.FC = () => {
         cols,
         startPos,
         endPos,
+        checkpoints,
         walls,
         algorithm,
+        engine: computeEngine,
       });
       stepsRef.current = result.steps;
       fullPathIndicesRef.current = result.pathIndices;
@@ -543,12 +626,13 @@ const Board3F: React.FC = () => {
     cols,
     startPos,
     endPos,
+    checkpoints,
     walls,
     algorithm,
+    computeEngine,
     applyStepsUpTo,
   ]);
 
-  // Animation loop interval when runStatus === 'running'
   useEffect(() => {
     if (runStatus !== 'running') return;
 
@@ -574,7 +658,6 @@ const Board3F: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [runStatus, speed, applyStepsUpTo]);
 
-  // Switch grid size preset cleanly
   const handlePresetChange = (newPresetId: string) => {
     const preset =
       GRID_PRESETS.find((p) => p.id === newPresetId) ?? GRID_PRESETS[1];
@@ -589,12 +672,92 @@ const Board3F: React.FC = () => {
     ];
     setStartPos(newStart);
     setEndPos(newEnd);
+    setCheckpoints([]);
     setWalls(new Set());
     setBenchmarkResults({});
+    if (preset.id === 'ultra') {
+      setLabelMode('off');
+    }
     clearPathOverlay(true);
   };
 
-  // Paint or erase walls along a stroke
+  // Add or remove a sequential Checkpoint (CP 1, CP 2, ... CP N)
+  const handleToggleCheckpoint = useCallback(
+    (cell: [number, number]) => {
+      if (runStatus === 'running') return;
+      if (runStatus === 'finished' || runStatus === 'paused') {
+        clearPathOverlay(false);
+      }
+
+      const [r, c] = cell;
+      if (
+        (r === startPos[0] && c === startPos[1]) ||
+        (r === endPos[0] && c === endPos[1])
+      ) {
+        return;
+      }
+
+      const idx = toLinearIndex(r, c, cols);
+      setWalls((prev) => {
+        if (!prev.has(idx)) return prev;
+        const next = new Set(prev);
+        next.delete(idx);
+        return next;
+      });
+
+      setCheckpoints((prev) => {
+        const existingIndex = prev.findIndex(
+          ([cr, cc]) => cr === r && cc === c,
+        );
+        setBenchmarkResults({});
+        if (existingIndex !== -1) {
+          soundEngine.playWallErase();
+          return prev.filter((_, i) => i !== existingIndex);
+        }
+        soundEngine.playCheckpointReached(prev.length + 1);
+        return [...prev, [r, c]];
+      });
+    },
+    [runStatus, clearPathOverlay, startPos, endPos, cols],
+  );
+
+  // Quick button to spawn a random open Checkpoint on the board
+  const handleAddRandomCheckpoint = () => {
+    if (runStatus === 'running') return;
+    if (runStatus === 'finished' || runStatus === 'paused') {
+      clearPathOverlay(false);
+    }
+
+    const startIdx = toLinearIndex(startPos[0], startPos[1], cols);
+    const endIdx = toLinearIndex(endPos[0], endPos[1], cols);
+    const cpSet = new Set(
+      checkpoints.map(([r, c]) => toLinearIndex(r, c, cols)),
+    );
+
+    const candidates: [number, number][] = [];
+    for (let r = 1; r < rows - 1; r++) {
+      for (let c = 1; c < cols - 1; c++) {
+        const idx = toLinearIndex(r, c, cols);
+        if (
+          idx !== startIdx &&
+          idx !== endIdx &&
+          !walls.has(idx) &&
+          !cpSet.has(idx)
+        ) {
+          candidates.push([r, c]);
+        }
+      }
+    }
+    if (candidates.length === 0) return;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    setCheckpoints((prev) => {
+      const next = [...prev, picked];
+      soundEngine.playCheckpointReached(next.length);
+      return next;
+    });
+    setBenchmarkResults({});
+  };
+
   const handlePaintWalls = useCallback(
     (cells: [number, number][], mode: 'add' | 'remove') => {
       if (runStatus === 'running') return;
@@ -604,13 +767,16 @@ const Board3F: React.FC = () => {
 
       const startIdx = toLinearIndex(startPos[0], startPos[1], cols);
       const endIdx = toLinearIndex(endPos[0], endPos[1], cols);
+      const cpSet = new Set(
+        checkpoints.map(([r, c]) => toLinearIndex(r, c, cols)),
+      );
 
       setWalls((prev) => {
         let changed = false;
         const next = new Set(prev);
         for (const [r, c] of cells) {
           const idx = toLinearIndex(r, c, cols);
-          if (idx === startIdx || idx === endIdx) continue;
+          if (idx === startIdx || idx === endIdx || cpSet.has(idx)) continue;
           if (mode === 'add' && !next.has(idx)) {
             next.add(idx);
             changed = true;
@@ -631,7 +797,7 @@ const Board3F: React.FC = () => {
         return prev;
       });
     },
-    [runStatus, clearPathOverlay, startPos, endPos, cols],
+    [runStatus, clearPathOverlay, startPos, endPos, checkpoints, cols],
   );
 
   const handleMoveStart = useCallback(
@@ -660,16 +826,34 @@ const Board3F: React.FC = () => {
     [runStatus, clearPathOverlay],
   );
 
-  // Maze generators
   const handleApplyMaze = (type: 'recursive' | 'random' | 'spiral') => {
     clearPathOverlay(false);
     let generated: Set<number>;
     if (type === 'recursive') {
-      generated = generateRecursiveDivisionMaze(rows, cols, startPos, endPos);
+      generated = generateRecursiveDivisionMaze(
+        rows,
+        cols,
+        startPos,
+        endPos,
+        checkpoints,
+      );
     } else if (type === 'spiral') {
-      generated = generateSpiralWalls(rows, cols, startPos, endPos);
+      generated = generateSpiralWalls(
+        rows,
+        cols,
+        startPos,
+        endPos,
+        checkpoints,
+      );
     } else {
-      generated = generateRandomWalls(rows, cols, startPos, endPos);
+      generated = generateRandomWalls(
+        rows,
+        cols,
+        startPos,
+        endPos,
+        0.27,
+        checkpoints,
+      );
     }
     setWalls(generated);
     setBenchmarkResults({});
@@ -683,12 +867,18 @@ const Board3F: React.FC = () => {
     soundEngine.playReset();
   };
 
+  const handleClearCheckpoints = () => {
+    clearPathOverlay(false);
+    setCheckpoints([]);
+    setBenchmarkResults({});
+    soundEngine.playReset();
+  };
+
   const handleToggleMute = () => {
     const muted = soundEngine.toggleMute();
     setIsMuted(muted);
   };
 
-  // Toggle ECharts Benchmark Drawer (auto-runs all 6 algorithms if empty so charts are ready)
   const handleToggleBenchmarkDrawer = () => {
     if (!isBenchmarkOpen && Object.keys(benchmarkResults).length === 0) {
       handleRunAllBenchmark();
@@ -697,7 +887,6 @@ const Board3F: React.FC = () => {
     }
   };
 
-  // Suppress browser context menu on right-click inside the visualizer
   useEffect(() => {
     const preventContext = (e: MouseEvent) => e.preventDefault();
     window.addEventListener('contextmenu', preventContext);
@@ -739,7 +928,7 @@ const Board3F: React.FC = () => {
                 Motorways 3D
               </span>
               <span className='text-[10px] opacity-60'>
-                GPU Instanced Pathfinding
+                Rust Wasm + GPU Instanced
               </span>
             </div>
           </div>
@@ -763,7 +952,7 @@ const Board3F: React.FC = () => {
                     }
                   }}
                   disabled={runStatus === 'running'}
-                  title={algo.description}
+                  title={`${algo.name} (${algo.queueStructureLabel}): ${algo.description}`}
                   className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
                     isSelected
                       ? activePillClass
@@ -781,7 +970,7 @@ const Board3F: React.FC = () => {
           </div>
         </div>
 
-        {/* Center: Primary Playback Controls + Benchmark Button */}
+        {/* Center: Primary Playback Controls + Checkpoints + Benchmark Button */}
         <div
           className={`pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 ${surfaceCardClass}`}
         >
@@ -836,7 +1025,7 @@ const Board3F: React.FC = () => {
                 ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-sm'
                 : subtleBtnClass
             }`}
-            title='Open Apache ECharts Algorithm Benchmark & 3D Path Comparison'
+            title='Open Apache ECharts Algorithm & Rust Wasm Benchmark'
           >
             📊 Benchmark {benchmarkCount > 0 ? `(${benchmarkCount}/6)` : 'All'}
           </button>
@@ -850,7 +1039,7 @@ const Board3F: React.FC = () => {
               trackedPath.length === 0
             }
             className={`cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${subtleBtnClass}`}
-            title='Clear explored & path tiles while keeping drawn walls'
+            title='Clear explored & path tiles while keeping drawn walls and checkpoints'
           >
             Clear Path
           </button>
@@ -920,11 +1109,11 @@ const Board3F: React.FC = () => {
         </div>
       </header>
 
-      {/* SUB-HEADER BAR: Algorithm Summary + Numbers Toggle + Maze Presets + View / Theme */}
+      {/* SUB-HEADER BAR: Algorithm + Compute Engine + Checkpoints + Numbers + Presets + View / Theme */}
       <div className='pointer-events-none z-10 flex w-full flex-wrap items-center justify-between gap-2 px-4 pt-2'>
-        {/* Algorithm Info & Result Status Banner */}
+        {/* Left: Algorithm Info + Compute Engine Switcher */}
         <div
-          className={`pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl border px-3 py-1.5 text-xs ${surfaceCardClass}`}
+          className={`pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${surfaceCardClass}`}
         >
           <span
             className='rounded-md px-2 py-0.5 text-[11px] font-bold text-white'
@@ -932,25 +1121,70 @@ const Board3F: React.FC = () => {
           >
             {currentAlgoMeta.name} • {currentAlgoMeta.badge}
           </span>
-          <span className='hidden text-[11px] opacity-75 xl:inline'>
-            {currentAlgoMeta.description}
+
+          <span
+            className={`rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+              currentAlgoMeta.usesBinaryHeap
+                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                : 'bg-stone-500/15 opacity-80'
+            }`}
+          >
+            {currentAlgoMeta.queueStructureLabel}
           </span>
+
+          <span className='h-3.5 w-px bg-current opacity-15' />
+
+          <div className='flex items-center gap-1'>
+            <span className='text-[11px] font-semibold opacity-60'>
+              Engine:
+            </span>
+            {ENGINE_OPTIONS.map((eng) => {
+              const disabled =
+                runStatus === 'running' ||
+                (eng.id === 'rust-wasm' && !wasmReady);
+              return (
+                <button
+                  key={eng.id}
+                  type='button'
+                  disabled={disabled}
+                  onClick={() => setComputeEngine(eng.id)}
+                  title={eng.title}
+                  className={`cursor-pointer rounded-lg px-2 py-0.5 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    computeEngine === eng.id
+                      ? eng.id === 'rust-wasm'
+                        ? 'bg-orange-500 text-white shadow-xs'
+                        : activePillClass
+                      : 'opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  {eng.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {checkpoints.length > 0 && (
+            <span className='rounded-md bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold text-cyan-600 dark:text-cyan-300'>
+              ⚑ Route: Start →{' '}
+              {checkpoints.map((_, i) => `CP ${i + 1}`).join(' → ')} → Target
+            </span>
+          )}
 
           {metrics.foundPath === true && (
             <span className='rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300'>
-              ✓ Target Reached! ({metrics.pathLength} steps •{' '}
-              {metrics.computeTimeUs} μs)
+              ✓ Reached ({metrics.pathLength} steps • {metrics.computeTimeUs}{' '}
+              μs)
             </span>
           )}
           {metrics.foundPath === false && (
             <span className='rounded-md bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-300'>
-              ✕ Target Unreachable (Blocked by Walls)
+              ✕ Route Blocked
             </span>
           )}
 
           {showAllPaths3D && comparisonPaths.length > 1 && (
             <div className='flex items-center gap-1.5 rounded-lg bg-purple-500/15 px-2 py-0.5 text-[11px] font-bold text-purple-600 dark:text-purple-300'>
-              <span>🛣️ 3D Paths:</span>
+              <span>🏎️ 3D Car Race:</span>
               {comparisonPaths.map((cp) => (
                 <span key={cp.algorithm} className='flex items-center gap-1'>
                   <span
@@ -964,10 +1198,73 @@ const Board3F: React.FC = () => {
           )}
         </div>
 
-        {/* Node Numbers Mode + Quick Obstacles + Camera + Theme */}
+        {/* Right: Brushes (Wall / Checkpoint / Erase) + Numbers + Presets + Camera + Themes */}
         <div
           className={`pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs ${surfaceCardClass}`}
         >
+          {/* Brush Mode Selector: Wall / Checkpoint / Erase */}
+          <div className='flex items-center gap-1'>
+            <button
+              type='button'
+              onClick={() => setDrawTool('wall')}
+              className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                drawTool === 'wall'
+                  ? activePillClass
+                  : 'opacity-70 hover:opacity-100'
+              }`}
+              title='Left-drag to draw or toggle walls'
+            >
+              ✎ Wall
+            </button>
+            <button
+              type='button'
+              onClick={() => setDrawTool('checkpoint')}
+              className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                drawTool === 'checkpoint'
+                  ? 'bg-cyan-600 text-white shadow-xs'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+              title='Click tiles (or Shift+Click anytime) to place sequential Checkpoints (CP 1, CP 2...)'
+            >
+              ⚑ Checkpoint ({checkpoints.length})
+            </button>
+            <button
+              type='button'
+              onClick={() => setDrawTool('erase')}
+              className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                drawTool === 'erase'
+                  ? 'bg-rose-500 text-white shadow-xs'
+                  : 'opacity-70 hover:opacity-100'
+              }`}
+              title='Erase walls (or Right-drag anytime)'
+            >
+              ⌫ Erase
+            </button>
+
+            <button
+              type='button'
+              disabled={runStatus === 'running'}
+              onClick={handleAddRandomCheckpoint}
+              className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-bold transition disabled:opacity-40 ${subtleBtnClass}`}
+              title='Add a random sequential Checkpoint (CP) on the board'
+            >
+              +CP
+            </button>
+            {checkpoints.length > 0 && (
+              <button
+                type='button'
+                disabled={runStatus === 'running'}
+                onClick={handleClearCheckpoints}
+                className={`cursor-pointer rounded-lg border px-1.5 py-1 text-[10.5px] font-semibold transition disabled:opacity-40 ${subtleBtnClass}`}
+                title='Remove all Checkpoints'
+              >
+                ✕ CPs
+              </button>
+            )}
+          </div>
+
+          <span className='h-3.5 w-px bg-current opacity-15' />
+
           <span className='text-[11px] font-semibold opacity-60'>Numbers:</span>
           {LABEL_MODES.map((m) => (
             <button
@@ -983,23 +1280,6 @@ const Board3F: React.FC = () => {
               {m.label}
             </button>
           ))}
-
-          <span className='h-3.5 w-px bg-current opacity-15' />
-
-          <button
-            type='button'
-            onClick={() =>
-              setDrawTool((prev) => (prev === 'wall' ? 'erase' : 'wall'))
-            }
-            className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
-              drawTool === 'erase'
-                ? 'border-rose-500 bg-rose-500 text-white'
-                : subtleBtnClass
-            }`}
-            title='Left-click draws walls by default (or toggles existing walls). Right-click always erases.'
-          >
-            {drawTool === 'wall' ? '✎ Brush: Wall' : '⌫ Brush: Erase'}
-          </button>
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
@@ -1055,8 +1335,14 @@ const Board3F: React.FC = () => {
 
           <span className='h-3.5 w-px bg-current opacity-15' />
 
+          {/* Theme Palette Switcher including Night City! */}
           {(
-            ['motorways-day', 'motorways-night', 'classic-indigo'] as const
+            [
+              'motorways-day',
+              'motorways-night',
+              'classic-indigo',
+              'night-city',
+            ] as const
           ).map((tId) => (
             <button
               key={tId}
@@ -1064,11 +1350,15 @@ const Board3F: React.FC = () => {
               onClick={() => setThemeId(tId)}
               className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
                 themeId === tId
-                  ? activePillClass
+                  ? tId === 'night-city'
+                    ? 'bg-fuchsia-600 text-white shadow-xs'
+                    : activePillClass
                   : 'opacity-70 hover:opacity-100'
               }`}
             >
-              {THEMES[tId].name.replace('Motorways ', '')}
+              {tId === 'night-city'
+                ? '🌃 Night City'
+                : THEMES[tId].name.replace('Motorways ', '')}
             </button>
           ))}
         </div>
@@ -1091,7 +1381,7 @@ const Board3F: React.FC = () => {
             enablePan={freeOrbit && !isBoardDragging}
             enableZoom={true}
             minDistance={6}
-            maxDistance={85}
+            maxDistance={95}
             maxPolarAngle={Math.PI / 2.15}
           />
 
@@ -1103,7 +1393,7 @@ const Board3F: React.FC = () => {
             />
           </EffectComposer>
 
-          {/* Soft Mini Motorways Studio Lighting */}
+          {/* Studio & Night City Lighting */}
           <ambientLight intensity={theme.ambientIntensity} />
           <hemisphereLight
             color='#ffffff'
@@ -1118,11 +1408,11 @@ const Board3F: React.FC = () => {
             shadow-mapSize-width={2048}
             shadow-mapSize-height={2048}
             shadow-camera-near={1}
-            shadow-camera-far={80}
-            shadow-camera-left={-32}
-            shadow-camera-right={32}
-            shadow-camera-top={26}
-            shadow-camera-bottom={-26}
+            shadow-camera-far={95}
+            shadow-camera-left={-38}
+            shadow-camera-right={38}
+            shadow-camera-top={30}
+            shadow-camera-bottom={-30}
             shadow-bias={-0.0005}
           />
 
@@ -1131,6 +1421,8 @@ const Board3F: React.FC = () => {
             cols={cols}
             startPos={startPos}
             endPos={endPos}
+            checkpoints={checkpoints}
+            checkpointBurstTrigger={checkpointBurstTrigger}
             walls={walls}
             visualStates={visualStates}
             nodeCosts={nodeCosts}
@@ -1144,6 +1436,7 @@ const Board3F: React.FC = () => {
             drawTool={drawTool}
             isInteractive={runStatus !== 'running'}
             onPaintWalls={handlePaintWalls}
+            onToggleCheckpoint={handleToggleCheckpoint}
             onMoveStart={handleMoveStart}
             onMoveEnd={handleMoveEnd}
             onDragStateChange={setIsBoardDragging}
@@ -1157,6 +1450,8 @@ const Board3F: React.FC = () => {
         onClose={() => setIsBenchmarkOpen(false)}
         benchmarkResults={benchmarkResults}
         activeAlgorithm={algorithm}
+        activeEngine={computeEngine}
+        wasmReady={wasmReady}
         showAllPaths3D={showAllPaths3D}
         onToggleShowAllPaths3D={() => setShowAllPaths3D((v) => !v)}
         onRunAllBenchmark={handleRunAllBenchmark}
@@ -1179,6 +1474,18 @@ const Board3F: React.FC = () => {
               style={{ backgroundColor: theme.nodes[BoardNodeState.Start] }}
             />
             <span className='font-semibold'>Start</span>
+          </div>
+
+          <div className='flex items-center gap-1.5'>
+            <span
+              className='h-3.5 w-3.5 rounded-md shadow-xs'
+              style={{
+                backgroundColor: theme.nodes[BoardNodeState.Checkpoint],
+              }}
+            />
+            <span className='font-semibold'>
+              Checkpoints ({checkpoints.length})
+            </span>
           </div>
 
           <div className='flex items-center gap-1.5'>
@@ -1226,7 +1533,9 @@ const Board3F: React.FC = () => {
               className='h-3.5 w-3.5 rounded-md shadow-xs'
               style={{ backgroundColor: theme.nodes[BoardNodeState.Wall] }}
             />
-            <span className='font-semibold'>Wall ({walls.size})</span>
+            <span className='font-semibold'>
+              {theme.isNightCity ? 'Buildings' : 'Wall'} ({walls.size})
+            </span>
           </div>
         </div>
 
@@ -1235,15 +1544,20 @@ const Board3F: React.FC = () => {
           className={`pointer-events-auto flex items-center gap-3 rounded-2xl border px-3.5 py-2 text-[11px] ${surfaceCardClass}`}
         >
           <span className='opacity-80'>
-            <strong>Left-Drag</strong>: Draw/Toggle Walls •{' '}
+            <strong>Left-Drag</strong>: Wall •{' '}
+            <strong>Shift+Click / ⚑ Tool</strong>: Checkpoint •{' '}
             <strong>Right-Drag</strong>: Erase •{' '}
-            <strong>Drag Start/Target</strong>: Move Pins •{' '}
-            <strong>Scroll</strong>: Zoom
+            <strong>Drag Start/Target</strong>: Move
           </span>
           <span className='h-3.5 w-px bg-current opacity-20' />
           <span className='font-mono font-semibold'>
-            {rows * cols} GPU Nodes • {metrics.computeTimeUs} μs (
-            {metrics.computeTimeMs} ms)
+            {rows * cols} GPU Nodes •{' '}
+            {computeEngine === 'rust-wasm'
+              ? '🦀 Rust Wasm'
+              : computeEngine === 'js-heap'
+                ? '⚡ JS Heap'
+                : 'JS Array'}{' '}
+            • {metrics.computeTimeUs} μs ({metrics.computeTimeMs} ms)
           </span>
         </div>
       </footer>

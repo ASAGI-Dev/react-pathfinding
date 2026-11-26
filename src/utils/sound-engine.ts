@@ -310,6 +310,20 @@ class SoundEngine {
   }
 
   /**
+   * Sparkling pickup chime when a sequential Checkpoint (CP 1, CP 2...) is reached
+   */
+  public playCheckpointReached(cpOrder = 1): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const shift = Math.min(4, Math.max(0, cpOrder - 1));
+    const f1 = PENTATONIC_FREQS[5 + shift]; // C5..
+    const f2 = PENTATONIC_FREQS[8 + shift]; // G5..
+    this.playNote(ctx, f1, 0, 0.09, 'sine', 0.36);
+    this.playNote(ctx, f2, 0.055, 0.22, 'triangle', 0.42);
+  }
+
+  /**
    * Final chord on algorithm completion (warm major chord if path found, muted low tone if blocked)
    */
   public playFinished(foundPath: boolean): void {

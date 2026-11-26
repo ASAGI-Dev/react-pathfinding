@@ -31,6 +31,7 @@ const Node3F: React.FC<Node3FProps> = ({
     [BoardNodeState.Default]: '#f7f4ec',
     [BoardNodeState.Start]: '#3563e9',
     [BoardNodeState.End]: '#1ea971',
+    [BoardNodeState.Checkpoint]: '#06b6d4',
     [BoardNodeState.Wall]: '#df544c',
     [BoardNodeState.Open]: '#f5b83d',
     [BoardNodeState.Explored_1]: '#a6cadb',

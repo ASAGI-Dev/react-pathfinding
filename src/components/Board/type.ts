@@ -3,6 +3,7 @@ export const BoardNodeState = {
   Default: 'default',
   Start: 'start',
   End: 'end',
+  Checkpoint: 'checkpoint',
   Wall: 'wall',
   Open: 'open',
   Explored_1: 'explored_1',
@@ -31,14 +32,20 @@ export type AlgorithmId =
   | 'bidirectional'
   | 'dfs';
 
+export type ComputeEngineId = 'js-heap' | 'js-array' | 'rust-wasm';
+
 export type RunStatus = 'idle' | 'running' | 'paused' | 'finished';
 
 export type SpeedId = 'slow' | 'normal' | 'fast' | 'instant';
 
-export type ThemeId = 'motorways-day' | 'motorways-night' | 'classic-indigo';
+export type ThemeId =
+  | 'motorways-day'
+  | 'motorways-night'
+  | 'classic-indigo'
+  | 'night-city';
 
 export type CameraMode = 'isometric' | 'top-down';
 
-export type DrawTool = 'wall' | 'erase';
+export type DrawTool = 'wall' | 'erase' | 'checkpoint';
 
 export type NodeLabelMode = 'cost' | 'order' | 'path' | 'off';

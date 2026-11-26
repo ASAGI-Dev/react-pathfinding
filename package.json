@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:wasm": "cargo build --manifest-path rust-pathfinding/Cargo.toml --target wasm32-unknown-unknown --release && node -e \"fs.mkdirSync('public/wasm',{recursive:true});fs.copyFileSync('rust-pathfinding/target/wasm32-unknown-unknown/release/rust_pathfinding.wasm','public/wasm/rust_pathfinding.wasm')\"",
     "lint": "eslint .",
     "preview": "vite preview"
   },
