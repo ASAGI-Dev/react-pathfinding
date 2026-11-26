@@ -40,6 +40,12 @@ const ALGO_LANE_OFFSETS: Record<
   greedy: { dx: -0.14, dz: 0.14, dy: 0.065 },
   bidirectional: { dx: 0.14, dz: 0.14, dy: 0.06 },
   dfs: { dx: 0, dz: 0.21, dy: 0.045 },
+  jps: { dx: -0.08, dz: 0.08, dy: 0.082 },
+  'theta-star': { dx: 0, dz: 0, dy: 0.095 },
+  'bi-astar': { dx: 0.08, dz: -0.08, dy: 0.078 },
+  'weighted-astar': { dx: -0.18, dz: 0, dy: 0.068 },
+  'hpa-star': { dx: 0.18, dz: 0, dy: 0.062 },
+  'duan-mao': { dx: 0, dz: -0.18, dy: 0.088 },
 };
 
 const cpBadgeTextureCache = new Map<string, CanvasTexture>();

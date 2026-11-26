@@ -28,6 +28,12 @@ const ALGO_TO_CODE: Record<AlgorithmId, number> = {
   greedy: 3,
   bidirectional: 4,
   dfs: 5,
+  'weighted-astar': 6,
+  'bi-astar': 7,
+  jps: 8,
+  'theta-star': 9,
+  'hpa-star': 10,
+  'duan-mao': 11,
 };
 
 let wasmExports: RustWasmExports | null = null;
@@ -132,7 +138,6 @@ export function runRustWasmKernel(params: {
   const openedCount = wasmExports.wasm_get_opened_count();
   const pathLen = wasmExports.wasm_get_path_len();
 
-  // Zero-Copy TypedArray views directly over Rust's output buffers
   const memBuf = wasmExports.memory.buffer;
   const exploredView = new Int32Array(
     memBuf,

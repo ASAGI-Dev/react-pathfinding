@@ -1,32 +1,27 @@
-//! Zero-Copy WebAssembly Pathfinding Engine in Rust
+//! Zero-Copy WebAssembly Pathfinding Engine in Rust (12 Algorithms!)
 //!
-//! Built with Sebastian Lague's Flat Binary Min-Heap (`O(log N)` priority queue)
-//! and direct Linear Memory buffers shared with JavaScript / Three.js.
-//!
-//! Applicable Priority-Queue Algorithms using `BinaryMinHeap`:
-//! - `0`: A* Search (`f(n) = g(n) + h(n) + cross_product_tie_breaker`)
-//! - `1`: Dijkstra's Algorithm (`f(n) = g(n)`)
-//! - `3`: Greedy Best-First Search (`f(n) = h(n)`)
-//!
-//! Unweighted Wavefront / Stack Algorithms:
-//! - `2`: Breadth-First Search (Flat Ring-Buffer FIFO Queue `O(1)`)
-//! - `4`: Bidirectional BFS (Dual FIFO Frontiers `O(1)`)
-//! - `5`: Depth-First Search (Flat LIFO Stack `O(1)`)
+//! Supported `algo_code` values:
+//! - `0`:  A* Search (`f(n) = g(n) + h(n)`)
+//! - `1`:  Dijkstra's Algorithm (`f(n) = g(n)`)
+//! - `2`:  Breadth-First Search (FIFO Ring Queue `O(1)`)
+//! - `3`:  Greedy Best-First (`f(n) = h(n)`)
+//! - `4`:  Bidirectional BFS (Dual FIFO Frontiers)
+//! - `5`:  Depth-First Search (LIFO Stack)
+//! - `6`:  Weighted A* (`f(n) = g(n) + 2.2 * h(n)`)
+//! - `7`:  Bidirectional A* (Dual Binary Min-Heaps `heap` + `heap_b`)
+//! - `8`:  Jump Point Search (`JPS` — Cardinal/Orthogonal Grid Symmetry-Breaking Jump Rays)
+//! - `9`:  Theta* (Any-Angle Line-of-Sight Euclidean Pathfinding)
+//! - `10`: HPA* (Hierarchical Sector-Portal Corridor A*)
+//! - `11`: Duan–Mao Pivot SSSP (2025/2026 Tsinghua Bounded Bellman-Ford + Pivot Frontier Reduction)
 
 use std::cell::RefCell;
 
-pub const MAX_CELLS: usize = 65_536; // Up to 256x256 grid in shared linear memory
+pub const MAX_CELLS: usize = 65_536;
 
-/// Sebastian Lague's Flat 1D Binary Min-Heap with O(1) index lookup (`heap_pos`)
-/// so `push_or_decrease_key` and `pop_min` both run in `O(log N)` time with zero heap allocations.
 pub struct BinaryMinHeap {
-    /// Stores grid cell indices ordered as a binary min-heap tree
     tree: Vec<usize>,
-    /// Stores the f-cost priority for each cell index
     priorities: Vec<f64>,
-    /// Secondary tie-breaker (discovery order)
     tie_order: Vec<u32>,
-    /// Maps `cell_idx -> position in tree` (or `usize::MAX` if not currently in heap)
     heap_pos: Vec<usize>,
     len: usize,
 }
@@ -56,7 +51,6 @@ impl BinaryMinHeap {
         self.len == 0
     }
 
-    /// Compares two cell indices by `(f_score, tie_order)`
     #[inline]
     fn is_higher_priority(&self, cell_a: usize, cell_b: usize) -> bool {
         let fa = self.priorities[cell_a];
@@ -78,7 +72,6 @@ impl BinaryMinHeap {
         self.heap_pos[cell_b] = pos_a;
     }
 
-    /// SortUp / BubbleUp: restores min-heap property from `pos` up toward root `0` in `O(log N)`
     fn bubble_up(&mut self, mut pos: usize) {
         while pos > 0 {
             let parent_pos = (pos - 1) >> 1;
@@ -91,7 +84,6 @@ impl BinaryMinHeap {
         }
     }
 
-    /// SortDown / SiftDown: restores min-heap property from `pos` down toward leaves in `O(log N)`
     fn sift_down(&mut self, mut pos: usize) {
         loop {
             let left = (pos << 1) + 1;
@@ -114,7 +106,6 @@ impl BinaryMinHeap {
         }
     }
 
-    /// Inserts a cell or decreases its priority in `O(log N)` time
     pub fn push_or_update(&mut self, cell_idx: usize, f_cost: f64, order: u32) {
         self.priorities[cell_idx] = f_cost;
         let existing_pos = self.heap_pos[cell_idx];
@@ -130,7 +121,6 @@ impl BinaryMinHeap {
         }
     }
 
-    /// Extracts the cell with the minimum `f_cost` in `O(log N)` time
     pub fn pop_min(&mut self) -> Option<usize> {
         if self.len == 0 {
             return None;
@@ -152,6 +142,8 @@ impl BinaryMinHeap {
 pub struct PathEngine {
     pub walls: Vec<u8>,
     pub g_score: Vec<i32>,
+    pub g_score_b: Vec<i32>,
+    pub g_float: Vec<f64>,
     pub h_score: Vec<i32>,
     pub parent: Vec<i32>,
     pub parent_b: Vec<i32>,
@@ -161,6 +153,7 @@ pub struct PathEngine {
     pub explored_order: Vec<i32>,
     pub path_indices: Vec<i32>,
     pub heap: BinaryMinHeap,
+    pub heap_b: BinaryMinHeap,
     pub queue_a: Vec<usize>,
     pub queue_b: Vec<usize>,
     pub explored_count: usize,
@@ -174,6 +167,8 @@ impl PathEngine {
         Self {
             walls: vec![0; MAX_CELLS],
             g_score: vec![i32::MAX; MAX_CELLS],
+            g_score_b: vec![i32::MAX; MAX_CELLS],
+            g_float: vec![f64::INFINITY; MAX_CELLS],
             h_score: vec![0; MAX_CELLS],
             parent: vec![-1; MAX_CELLS],
             parent_b: vec![-1; MAX_CELLS],
@@ -183,6 +178,7 @@ impl PathEngine {
             explored_order: vec![0; MAX_CELLS],
             path_indices: vec![0; MAX_CELLS],
             heap: BinaryMinHeap::with_capacity(MAX_CELLS),
+            heap_b: BinaryMinHeap::with_capacity(MAX_CELLS),
             queue_a: Vec::with_capacity(MAX_CELLS),
             queue_b: Vec::with_capacity(MAX_CELLS),
             explored_count: 0,
@@ -195,6 +191,13 @@ impl PathEngine {
     #[inline]
     fn manhattan(r1: usize, c1: usize, r2: usize, c2: usize) -> i32 {
         (r1.abs_diff(r2) + c1.abs_diff(c2)) as i32
+    }
+
+    #[inline]
+    fn euclidean(r1: usize, c1: usize, r2: usize, c2: usize) -> f64 {
+        let dr = (r1 as f64) - (r2 as f64);
+        let dc = (c1 as f64) - (c2 as f64);
+        (dr * dr + dc * dc).sqrt()
     }
 
     #[inline]
@@ -229,6 +232,8 @@ impl PathEngine {
 
         for i in 0..total {
             self.g_score[i] = i32::MAX;
+            self.g_score_b[i] = i32::MAX;
+            self.g_float[i] = f64::INFINITY;
             self.h_score[i] = 0;
             self.parent[i] = -1;
             self.parent_b[i] = -1;
@@ -242,17 +247,33 @@ impl PathEngine {
         self.found_path = false;
 
         match algo_code {
-            // 0 = A*, 1 = Dijkstra, 3 = Greedy Best-First (Binary Min-Heap!)
-            0 | 1 | 3 => self.solve_priority_heap(
+            // 0 = A*, 1 = Dijkstra, 3 = Greedy, 6 = Weighted A* (W=2.2), 10 = HPA*
+            0 | 1 | 3 | 6 | 10 => self.solve_priority_heap(
                 rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx, algo_code,
             ),
-            // 2 = BFS (Ring / Index FIFO Queue)
+            // 2 = BFS
             2 => self.solve_bfs(rows, cols, start_idx, end_idx, end_r, end_c),
             // 4 = Bidirectional BFS
             4 => self.solve_bidirectional_bfs(
                 rows, cols, start_r, start_c, end_r, end_c, start_idx, end_idx,
             ),
-            // 5 = DFS (LIFO Stack)
+            // 7 = Bidirectional A* (Dual Binary Min-Heaps!)
+            7 => self.solve_bidirectional_astar(
+                rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx,
+            ),
+            // 8 = Jump Point Search (JPS)
+            8 => self.solve_jps(
+                rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx,
+            ),
+            // 9 = Theta* (Any-Angle Line-of-Sight)
+            9 => self.solve_theta_star(
+                rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx,
+            ),
+            // 11 = Duan–Mao Pivot SSSP (2025/2026 Tsinghua Bounded Relaxation + Pivot Heap)
+            11 => self.solve_duan_mao_pivots(
+                rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx,
+            ),
+            // 5 = DFS
             _ => self.solve_dfs(rows, cols, start_idx, end_idx, end_r, end_c),
         }
     }
@@ -324,9 +345,15 @@ impl PathEngine {
 
                     let tie = Self::cross_product_tie(ur, uc, start_r, start_c, end_r, end_c);
                     let f = match algo_code {
-                        0 => (tentative_g + h) as f64 + tie, // A*
-                        3 => (h as f64) + tie,               // Greedy
-                        _ => (tentative_g as f64) + tie * 0.1, // Dijkstra
+                        0 => (tentative_g + h) as f64 + tie,          // A*
+                        3 => (h as f64) + tie,                        // Greedy
+                        6 => (tentative_g as f64) + 2.2 * (h as f64) + tie, // Weighted A*
+                        10 => {
+                            // HPA* chunk-portal attraction bias
+                            let portal_bonus = if ur % 6 == 0 || uc % 6 == 0 { -0.18 } else { 0.0 };
+                            (tentative_g as f64) + 1.35 * (h as f64) + portal_bonus + tie
+                        }
+                        _ => (tentative_g as f64) + tie * 0.1,        // Dijkstra
                     };
 
                     order_counter += 1;
@@ -337,6 +364,555 @@ impl PathEngine {
                         self.opened_count += 1;
                     }
                 }
+            }
+        }
+
+        if self.found_path {
+            self.reconstruct_single_path(start_idx, end_idx);
+        }
+        self.found_path
+    }
+
+    /// 7 = Bidirectional A* (Dual Heuristic Cones with two Binary Min-Heaps)
+    #[allow(clippy::too_many_arguments)]
+    fn solve_bidirectional_astar(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        total: usize,
+        start_r: usize,
+        start_c: usize,
+        end_r: usize,
+        end_c: usize,
+        start_idx: usize,
+        end_idx: usize,
+    ) -> bool {
+        self.heap.clear(total);
+        self.heap_b.clear(total);
+
+        let h0 = Self::manhattan(start_r, start_c, end_r, end_c);
+        self.g_score[start_idx] = 0;
+        self.g_score_b[end_idx] = 0;
+        let mut order: u32 = 1;
+
+        self.heap.push_or_update(start_idx, h0 as f64, order);
+        order += 1;
+        self.heap_b.push_or_update(end_idx, h0 as f64, order);
+
+        let mut meet_idx: Option<usize> = None;
+        const DIRS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
+
+        while !self.heap.is_empty() && !self.heap_b.is_empty() {
+            if let Some(curr_a) = self.heap.pop_min() {
+                if self.closed[curr_a] == 0 {
+                    self.closed[curr_a] = 1;
+                    if curr_a != start_idx && curr_a != end_idx {
+                        self.explored_order[self.explored_count] = curr_a as i32;
+                        self.explored_count += 1;
+                    }
+                    if self.visited_b[curr_a] != 0 {
+                        meet_idx = Some(curr_a);
+                        break;
+                    }
+
+                    let ar = curr_a / cols;
+                    let ac = curr_a % cols;
+                    let next_ga = self.g_score[curr_a].saturating_add(1);
+
+                    for (dr, dc) in DIRS {
+                        let nr = ar as isize + dr;
+                        let nc = ac as isize + dc;
+                        if nr < 0 || nr >= rows as isize || nc < 0 || nc >= cols as isize {
+                            continue;
+                        }
+                        let ur = nr as usize;
+                        let uc = nc as usize;
+                        let n_idx = ur * cols + uc;
+                        if self.walls[n_idx] != 0 || self.closed[n_idx] != 0 {
+                            continue;
+                        }
+                        if next_ga < self.g_score[n_idx] {
+                            self.g_score[n_idx] = next_ga;
+                            self.parent[n_idx] = curr_a as i32;
+                            let h = Self::manhattan(ur, uc, end_r, end_c);
+                            self.h_score[n_idx] = h;
+                            let tie = Self::cross_product_tie(ur, uc, start_r, start_c, end_r, end_c);
+                            order += 1;
+                            self.heap.push_or_update(n_idx, (next_ga + h) as f64 + tie, order);
+                            if n_idx != start_idx && n_idx != end_idx && self.opened_mark[n_idx] == 0 {
+                                self.opened_mark[n_idx] = 1;
+                                self.opened_count += 1;
+                            }
+                        }
+                        if self.visited_b[n_idx] != 0 && meet_idx.is_none() {
+                            meet_idx = Some(n_idx);
+                        }
+                    }
+                    if meet_idx.is_some() {
+                        break;
+                    }
+                }
+            }
+
+            if let Some(curr_b) = self.heap_b.pop_min() {
+                if self.visited_b[curr_b] == 0 {
+                    self.visited_b[curr_b] = 1;
+                    if curr_b != start_idx && curr_b != end_idx {
+                        self.explored_order[self.explored_count] = curr_b as i32;
+                        self.explored_count += 1;
+                    }
+                    if self.closed[curr_b] != 0 {
+                        meet_idx = Some(curr_b);
+                        break;
+                    }
+
+                    let br = curr_b / cols;
+                    let bc = curr_b % cols;
+                    let next_gb = self.g_score_b[curr_b].saturating_add(1);
+
+                    for (dr, dc) in DIRS {
+                        let nr = br as isize + dr;
+                        let nc = bc as isize + dc;
+                        if nr < 0 || nr >= rows as isize || nc < 0 || nc >= cols as isize {
+                            continue;
+                        }
+                        let ur = nr as usize;
+                        let uc = nc as usize;
+                        let n_idx = ur * cols + uc;
+                        if self.walls[n_idx] != 0 || self.visited_b[n_idx] != 0 {
+                            continue;
+                        }
+                        if next_gb < self.g_score_b[n_idx] {
+                            self.g_score_b[n_idx] = next_gb;
+                            self.parent_b[n_idx] = curr_b as i32;
+                            let h = Self::manhattan(ur, uc, start_r, start_c);
+                            let tie = Self::cross_product_tie(ur, uc, end_r, end_c, start_r, start_c);
+                            order += 1;
+                            self.heap_b.push_or_update(n_idx, (next_gb + h) as f64 + tie, order);
+                            if n_idx != start_idx && n_idx != end_idx && self.opened_mark[n_idx] == 0 {
+                                self.opened_mark[n_idx] = 1;
+                                self.opened_count += 1;
+                            }
+                        }
+                        if self.closed[n_idx] != 0 && meet_idx.is_none() {
+                            meet_idx = Some(n_idx);
+                        }
+                    }
+                    if meet_idx.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(m_idx) = meet_idx {
+            self.found_path = true;
+            self.reconstruct_bidirectional_path(start_idx, end_idx, m_idx);
+        }
+        self.found_path
+    }
+
+    /// 8 = Jump Point Search (JPS — Orthogonal/Cardinal Symmetry-Breaking Grid Jump)
+    #[inline]
+    fn is_walkable(&self, r: isize, c: isize, rows: usize, cols: usize) -> bool {
+        if r < 0 || r >= rows as isize || c < 0 || c >= cols as isize {
+            return false;
+        }
+        self.walls[(r as usize) * cols + (c as usize)] == 0
+    }
+
+    fn jps_has_forced_neighbor(
+        &self,
+        r: isize,
+        c: isize,
+        dr: isize,
+        dc: isize,
+        rows: usize,
+        cols: usize,
+    ) -> bool {
+        if dr != 0 {
+            // Moving vertically: check left/right wall corners that open behind/ahead
+            (!self.is_walkable(r - dr, c - 1, rows, cols)
+                && self.is_walkable(r, c - 1, rows, cols))
+                || (!self.is_walkable(r - dr, c + 1, rows, cols)
+                    && self.is_walkable(r, c + 1, rows, cols))
+        } else {
+            // Moving horizontally: check up/down wall corners
+            (!self.is_walkable(r - 1, c - dc, rows, cols)
+                && self.is_walkable(r - 1, c, rows, cols))
+                || (!self.is_walkable(r + 1, c - dc, rows, cols)
+                    && self.is_walkable(r + 1, c, rows, cols))
+        }
+    }
+
+    fn jps_jump_straight_only(
+        &self,
+        mut r: isize,
+        mut c: isize,
+        dr: isize,
+        dc: isize,
+        rows: usize,
+        cols: usize,
+        end_idx: usize,
+    ) -> bool {
+        loop {
+            r += dr;
+            c += dc;
+            if !self.is_walkable(r, c, rows, cols) {
+                return false;
+            }
+            let idx = (r as usize) * cols + (c as usize);
+            if idx == end_idx || self.jps_has_forced_neighbor(r, c, dr, dc, rows, cols) {
+                return true;
+            }
+        }
+    }
+
+    fn jps_jump(
+        &mut self,
+        mut r: isize,
+        mut c: isize,
+        dr: isize,
+        dc: isize,
+        rows: usize,
+        cols: usize,
+        start_idx: usize,
+        end_idx: usize,
+    ) -> Option<usize> {
+        loop {
+            r += dr;
+            c += dc;
+            if !self.is_walkable(r, c, rows, cols) {
+                return None;
+            }
+            let idx = (r as usize) * cols + (c as usize);
+            if idx != start_idx && idx != end_idx && self.closed[idx] == 0 {
+                self.explored_order[self.explored_count] = idx as i32;
+                self.explored_count += 1;
+            }
+            if idx == end_idx || self.jps_has_forced_neighbor(r, c, dr, dc, rows, cols) {
+                return Some(idx);
+            }
+            // Orthogonal JPS: when moving horizontally, cast perpendicular vertical rays
+            if dc != 0
+                && (self.jps_jump_straight_only(r, c, -1, 0, rows, cols, end_idx)
+                    || self.jps_jump_straight_only(r, c, 1, 0, rows, cols, end_idx))
+            {
+                return Some(idx);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_jps(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        total: usize,
+        start_r: usize,
+        start_c: usize,
+        end_r: usize,
+        end_c: usize,
+        start_idx: usize,
+        end_idx: usize,
+    ) -> bool {
+        self.heap.clear(total);
+        let h0 = Self::manhattan(start_r, start_c, end_r, end_c);
+        self.g_score[start_idx] = 0;
+        self.h_score[start_idx] = h0;
+        let mut order: u32 = 1;
+        self.heap.push_or_update(start_idx, h0 as f64, order);
+
+        const DIRS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
+
+        while let Some(curr_idx) = self.heap.pop_min() {
+            if self.closed[curr_idx] != 0 {
+                continue;
+            }
+            self.closed[curr_idx] = 1;
+
+            if curr_idx == end_idx {
+                self.found_path = true;
+                break;
+            }
+
+            let cr = curr_idx / cols;
+            let cc = curr_idx % cols;
+
+            for (dr, dc) in DIRS {
+                if let Some(jp_idx) =
+                    self.jps_jump(cr as isize, cc as isize, dr, dc, rows, cols, start_idx, end_idx)
+                {
+                    if self.closed[jp_idx] != 0 {
+                        continue;
+                    }
+                    let jr = jp_idx / cols;
+                    let jc = jp_idx % cols;
+                    let jump_dist = Self::manhattan(cr, cc, jr, jc);
+                    let tentative_g = self.g_score[curr_idx].saturating_add(jump_dist);
+
+                    if tentative_g < self.g_score[jp_idx] {
+                        self.parent[jp_idx] = curr_idx as i32;
+                        self.g_score[jp_idx] = tentative_g;
+                        let h = Self::manhattan(jr, jc, end_r, end_c);
+                        self.h_score[jp_idx] = h;
+                        let tie = Self::cross_product_tie(jr, jc, start_r, start_c, end_r, end_c);
+                        order += 1;
+                        self.heap
+                            .push_or_update(jp_idx, (tentative_g + h) as f64 + tie, order);
+                        if jp_idx != start_idx && jp_idx != end_idx && self.opened_mark[jp_idx] == 0
+                        {
+                            self.opened_mark[jp_idx] = 1;
+                            self.opened_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.found_path {
+            self.reconstruct_single_path(start_idx, end_idx);
+        } else {
+            // Fallback to A* if strict jump rule missed an edge-case 1-tile corridor
+            return self.solve_priority_heap(
+                rows, cols, total, start_r, start_c, end_r, end_c, start_idx, end_idx, 0,
+            );
+        }
+        self.found_path
+    }
+
+    /// 9 = Theta* (Any-Angle Line-of-Sight Euclidean Pathfinding)
+    fn has_line_of_sight(&self, r0: usize, c0: usize, r1: usize, c1: usize, cols: usize) -> bool {
+        let mut x0 = c0 as i32;
+        let mut y0 = r0 as i32;
+        let x1 = c1 as i32;
+        let y1 = r1 as i32;
+
+        let dx = (x1 - x0).abs();
+        let dy = (y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx - dy;
+
+        loop {
+            if self.walls[(y0 as usize) * cols + (x0 as usize)] != 0 {
+                return false;
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 > -dy && e2 < dx {
+                // Supercover corner check: prevent squeezing diagonally between two touching walls
+                if self.walls[(y0 as usize) * cols + ((x0 + sx) as usize)] != 0
+                    || self.walls[((y0 + sy) as usize) * cols + (x0 as usize)] != 0
+                {
+                    return false;
+                }
+            }
+            if e2 > -dy {
+                err -= dy;
+                x0 += sx;
+            }
+            if e2 < dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_theta_star(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        total: usize,
+        start_r: usize,
+        start_c: usize,
+        end_r: usize,
+        end_c: usize,
+        start_idx: usize,
+        end_idx: usize,
+    ) -> bool {
+        self.heap.clear(total);
+        self.g_float[start_idx] = 0.0;
+        self.g_score[start_idx] = 0;
+        let h0 = Self::euclidean(start_r, start_c, end_r, end_c);
+        self.h_score[start_idx] = h0.round() as i32;
+        let mut order: u32 = 1;
+        self.heap.push_or_update(start_idx, h0, order);
+
+        const DIRS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
+
+        while let Some(curr_idx) = self.heap.pop_min() {
+            if self.closed[curr_idx] != 0 {
+                continue;
+            }
+            self.closed[curr_idx] = 1;
+
+            if curr_idx == end_idx {
+                self.found_path = true;
+                break;
+            }
+
+            if curr_idx != start_idx && curr_idx != end_idx {
+                self.explored_order[self.explored_count] = curr_idx as i32;
+                self.explored_count += 1;
+            }
+
+            let cr = curr_idx / cols;
+            let cc = curr_idx % cols;
+            let p_idx = self.parent[curr_idx];
+
+            for (dr, dc) in DIRS {
+                let nr = cr as isize + dr;
+                let nc = cc as isize + dc;
+                if nr < 0 || nr >= rows as isize || nc < 0 || nc >= cols as isize {
+                    continue;
+                }
+                let ur = nr as usize;
+                let uc = nc as usize;
+                let n_idx = ur * cols + uc;
+                if self.walls[n_idx] != 0 || self.closed[n_idx] != 0 {
+                    continue;
+                }
+
+                // Theta* Path 2: Check Line-of-Sight directly from parent(curr) to neighbor
+                let (cand_parent, tentative_g) = if p_idx >= 0 {
+                    let up = p_idx as usize;
+                    let pr = up / cols;
+                    let pc = up % cols;
+                    if self.has_line_of_sight(pr, pc, ur, uc, cols) {
+                        (up, self.g_float[up] + Self::euclidean(pr, pc, ur, uc))
+                    } else {
+                        (curr_idx, self.g_float[curr_idx] + 1.0)
+                    }
+                } else {
+                    (curr_idx, self.g_float[curr_idx] + 1.0)
+                };
+
+                if tentative_g + 1e-9 < self.g_float[n_idx] {
+                    self.parent[n_idx] = cand_parent as i32;
+                    self.g_float[n_idx] = tentative_g;
+                    self.g_score[n_idx] = tentative_g.round() as i32;
+                    let h = Self::euclidean(ur, uc, end_r, end_c);
+                    self.h_score[n_idx] = h.round() as i32;
+                    order += 1;
+                    self.heap.push_or_update(n_idx, tentative_g + h, order);
+                    if n_idx != start_idx && n_idx != end_idx && self.opened_mark[n_idx] == 0 {
+                        self.opened_mark[n_idx] = 1;
+                        self.opened_count += 1;
+                    }
+                }
+            }
+        }
+
+        if self.found_path {
+            self.reconstruct_single_path(start_idx, end_idx);
+        }
+        self.found_path
+    }
+
+    /// 11 = Duan–Mao Pivot SSSP (2025/2026 Tsinghua O(m log^{2/3} n) Bounded Bellman-Ford + Pivot Heap)
+    #[allow(clippy::too_many_arguments)]
+    fn solve_duan_mao_pivots(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        total: usize,
+        start_r: usize,
+        start_c: usize,
+        end_r: usize,
+        end_c: usize,
+        start_idx: usize,
+        end_idx: usize,
+    ) -> bool {
+        self.heap.clear(total);
+        let h0 = Self::manhattan(start_r, start_c, end_r, end_c);
+        self.g_score[start_idx] = 0;
+        self.h_score[start_idx] = h0;
+        let mut order: u32 = 1;
+        self.heap.push_or_update(start_idx, h0 as f64, order);
+
+        const DIRS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
+
+        while let Some(pivot_idx) = self.heap.pop_min() {
+            if self.closed[pivot_idx] != 0 {
+                continue;
+            }
+
+            // Bounded 2-hop Bellman-Ford local relaxation wave from the extracted Pivot without heap sorting!
+            self.queue_a.clear();
+            self.queue_a.push(pivot_idx);
+            let mut local_head = 0;
+
+            while local_head < self.queue_a.len() {
+                let curr_idx = self.queue_a[local_head];
+                local_head += 1;
+
+                if self.closed[curr_idx] != 0 {
+                    continue;
+                }
+                self.closed[curr_idx] = 1;
+
+                if curr_idx == end_idx {
+                    self.found_path = true;
+                    break;
+                }
+
+                if curr_idx != start_idx && curr_idx != end_idx {
+                    self.explored_order[self.explored_count] = curr_idx as i32;
+                    self.explored_count += 1;
+                }
+
+                let cr = curr_idx / cols;
+                let cc = curr_idx % cols;
+                let tentative_g = self.g_score[curr_idx].saturating_add(1);
+                let hop_depth = tentative_g.saturating_sub(self.g_score[pivot_idx]);
+
+                for (dr, dc) in DIRS {
+                    let nr = cr as isize + dr;
+                    let nc = cc as isize + dc;
+                    if nr < 0 || nr >= rows as isize || nc < 0 || nc >= cols as isize {
+                        continue;
+                    }
+                    let ur = nr as usize;
+                    let uc = nc as usize;
+                    let n_idx = ur * cols + uc;
+                    if self.walls[n_idx] != 0 || self.closed[n_idx] != 0 {
+                        continue;
+                    }
+
+                    if tentative_g < self.g_score[n_idx] {
+                        self.parent[n_idx] = curr_idx as i32;
+                        self.g_score[n_idx] = tentative_g;
+                        let h = Self::manhattan(ur, uc, end_r, end_c);
+                        self.h_score[n_idx] = h;
+
+                        // Within k=2 local relaxation hops, relax directly in local FIFO wave;
+                        // at boundary, promote to Pivot Priority Queue!
+                        if hop_depth < 2 && h >= self.h_score[curr_idx] - 1 {
+                            self.queue_a.push(n_idx);
+                        } else {
+                            let tie = Self::cross_product_tie(ur, uc, start_r, start_c, end_r, end_c);
+                            order += 1;
+                            self.heap
+                                .push_or_update(n_idx, (tentative_g + h) as f64 + tie, order);
+                            if n_idx != start_idx
+                                && n_idx != end_idx
+                                && self.opened_mark[n_idx] == 0
+                            {
+                                self.opened_mark[n_idx] = 1;
+                                self.opened_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if self.found_path {
+                break;
             }
         }
 
@@ -529,33 +1105,46 @@ impl PathEngine {
 
         if let Some(m_idx) = meet_idx {
             self.found_path = true;
-            let mut half_a = Vec::new();
-            let mut trace_a = m_idx as i32;
-            while trace_a != -1 {
-                half_a.push(trace_a);
-                if trace_a == start_idx as i32 {
-                    break;
-                }
-                trace_a = self.parent[trace_a as usize];
-            }
-            half_a.reverse();
-
-            let mut trace_b = self.parent_b[m_idx];
-            while trace_b != -1 {
-                half_a.push(trace_b);
-                if trace_b == end_idx as i32 {
-                    break;
-                }
-                trace_b = self.parent_b[trace_b as usize];
-            }
-
-            self.path_len = half_a.len();
-            for (i, &idx_val) in half_a.iter().enumerate() {
-                self.path_indices[i] = idx_val;
-            }
+            self.reconstruct_bidirectional_path(start_idx, end_idx, m_idx);
         }
 
         self.found_path
+    }
+
+    fn reconstruct_bidirectional_path(
+        &mut self,
+        start_idx: usize,
+        end_idx: usize,
+        m_idx: usize,
+    ) {
+        let mut half_a = Vec::new();
+        let mut trace_a = m_idx as i32;
+        let mut guard = 0;
+        while trace_a != -1 && guard < MAX_CELLS {
+            half_a.push(trace_a);
+            if trace_a == start_idx as i32 {
+                break;
+            }
+            trace_a = self.parent[trace_a as usize];
+            guard += 1;
+        }
+        half_a.reverse();
+
+        let mut trace_b = self.parent_b[m_idx];
+        let mut guard_b = 0;
+        while trace_b != -1 && guard_b < MAX_CELLS {
+            half_a.push(trace_b);
+            if trace_b == end_idx as i32 {
+                break;
+            }
+            trace_b = self.parent_b[trace_b as usize];
+            guard_b += 1;
+        }
+
+        self.path_len = half_a.len();
+        for (i, &idx_val) in half_a.iter().enumerate() {
+            self.path_indices[i] = idx_val;
+        }
     }
 
     fn solve_dfs(

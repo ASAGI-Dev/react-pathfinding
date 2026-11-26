@@ -30,7 +30,13 @@ export type AlgorithmId =
   | 'bfs'
   | 'greedy'
   | 'bidirectional'
-  | 'dfs';
+  | 'dfs'
+  | 'jps'
+  | 'theta-star'
+  | 'bi-astar'
+  | 'weighted-astar'
+  | 'hpa-star'
+  | 'duan-mao';
 
 export type ComputeEngineId = 'js-heap' | 'js-array' | 'rust-wasm';
 

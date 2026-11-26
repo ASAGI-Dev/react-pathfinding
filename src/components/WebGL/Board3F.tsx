@@ -248,7 +248,7 @@ const Board3F: React.FC = () => {
           algorithm: meta.id,
           shortName: meta.shortName,
           color: meta.color,
-          pathIndices: res.pathIndices,
+          pathIndices: res.ribbonWaypoints ?? res.pathIndices,
         });
       }
     }
@@ -353,13 +353,10 @@ const Board3F: React.FC = () => {
         foundPathRef.current &&
         fullPathIndicesRef.current.length > 0
       ) {
-        if (activePathRef.current.length === 0) {
-          activePathRef.current = [...fullPathIndicesRef.current];
-        } else if (
-          activePathRef.current[activePathRef.current.length - 1] !== endIdx
-        ) {
-          activePathRef.current.push(endIdx);
-        }
+        const finalRibbon =
+          activeRunResultRef.current?.ribbonWaypoints ??
+          fullPathIndicesRef.current;
+        activePathRef.current = [...finalRibbon];
       }
 
       if (playAudio && latestStep && newlyReachedCpNumber === null) {
@@ -1146,7 +1143,9 @@ const Board3F: React.FC = () => {
                 )}
               >
                 📊 Benchmark{' '}
-                {benchmarkCount > 0 ? `(${benchmarkCount}/6)` : 'All'}
+                {benchmarkCount > 0
+                  ? `(${benchmarkCount}/${ALGORITHMS.length})`
+                  : 'All'}
               </button>
 
               <button

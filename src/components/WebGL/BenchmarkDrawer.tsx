@@ -233,7 +233,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         ],
       },
       grid: {
-        top: 40,
+        top: 80, // default 40 but it's overlapped with legends
         left: 45,
         right: 52,
         bottom: 48,
@@ -292,6 +292,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
         {
           name: 'Explored (Visited)',
@@ -302,6 +305,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
         {
           name: 'Tracked Path (Steps)',
@@ -312,6 +318,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
         {
           name: 'Compute Time (μs)',
@@ -328,6 +337,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
           },
           itemStyle: {
             color: '#a855f7',
+          },
+          emphasis: {
+            focus: 'series',
           },
         },
       ],
@@ -367,9 +379,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
 
     const rustWasmSeries = isStress
       ? stressTestData.entries.map((e) => e.rustWasmUs ?? 0)
-      : populatedEntries.map(
-          (e) => e.result?.engineTimings?.rustWasmUs ?? 0,
-        );
+      : populatedEntries.map((e) => e.result?.engineTimings?.rustWasmUs ?? 0);
 
     return {
       backgroundColor: 'transparent',
@@ -387,7 +397,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         ],
       },
       grid: {
-        top: 40,
+        top: 80, // default 40 but it's overlapped with legends
         left: 55,
         right: 24,
         bottom: 48,
@@ -437,6 +447,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
         {
           name: 'JS Binary Min-Heap O(log N)',
@@ -447,6 +460,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
         {
           name: 'Rust Wasm + Binary Heap',
@@ -457,6 +473,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             borderRadius: [4, 4, 0, 0],
           },
           barMaxWidth: 22,
+          emphasis: {
+            focus: 'series',
+          },
         },
       ],
     };
@@ -492,6 +511,9 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         },
         itemStyle: {
           color: entry.meta.color,
+        },
+        emphasis: {
+          focus: 'series',
         },
         ...(isCurrent && milestones.length > 0
           ? {
@@ -543,7 +565,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         textStyle: { color: textColor, fontSize: 10.5, fontWeight: 600 },
       },
       grid: {
-        top: 40,
+        top: 80, // default 40 but it's overlapped with legends
         left: 48,
         right: 24,
         bottom: 58,
@@ -857,7 +879,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             }}
             className='cursor-pointer rounded-xl bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition hover:bg-amber-400 active:scale-95'
           >
-            ⚡ Run All 6
+            ⚡ Run All {ALGORITHMS.length}
           </button>
 
           {populatedEntries.length >= 2 && (
@@ -960,7 +982,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
                 : 'opacity-70 hover:opacity-100',
             )}
           >
-            🏆 Table ({populatedEntries.length}/6)
+            🏆 Table ({populatedEntries.length}/{ALGORITHMS.length})
           </button>
         </div>
 
