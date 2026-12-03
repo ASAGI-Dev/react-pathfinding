@@ -1,4 +1,6 @@
 import React, {
+  Suspense,
+  lazy,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -48,7 +50,9 @@ import {
 } from '../Board/type';
 
 import CityAndCars3F from './CityAndCars3F';
-import KenneyNature3F from './KenneyNature3F';
+
+// Lazy-load Kenney Nature GLB theme module only when the user selects Nature or Autumn
+const KenneyNature3F = lazy(() => import('./KenneyNature3F'));
 
 export const TILE_STEP = 1.04;
 const TILE_SIZE = 0.91;
@@ -1150,18 +1154,20 @@ const Grid3F: React.FC<Grid3FProps> = ({
         theme={theme}
       />
 
-      {/* Kenney Nature Kit 3D Models (Tents, Campfires, Pine/Oak/Fall Trees, Boulders, Logs, Flowers) */}
+      {/* Kenney Nature Kit 3D Models (Lazy-loaded when Nature / Autumn theme is selected) */}
       {theme.natureSeason && (
-        <KenneyNature3F
-          season={theme.natureSeason}
-          rows={rows}
-          cols={cols}
-          startPos={startPos}
-          endPos={endPos}
-          checkpoints={checkpoints}
-          walls={walls}
-          trackedPath={trackedPath}
-        />
+        <Suspense fallback={null}>
+          <KenneyNature3F
+            season={theme.natureSeason}
+            rows={rows}
+            cols={cols}
+            startPos={startPos}
+            endPos={endPos}
+            checkpoints={checkpoints}
+            walls={walls}
+            trackedPath={trackedPath}
+          />
+        </Suspense>
       )}
 
       {/* Floating 3D Start Marker Beacon */}

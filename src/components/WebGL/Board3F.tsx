@@ -1,4 +1,6 @@
 import React, {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -42,9 +44,12 @@ import {
   type ThemeId,
 } from '../Board/type';
 
-import BenchmarkDrawer from './BenchmarkDrawer';
 import Grid3F, { type ComparisonPathOverlay, TILE_STEP } from './Grid3F';
-import LearnGuideModal from './LearnGuideModal';
+
+// Code-split heavy optional panels so ECharts (~1MB) and the Interactive Handbook
+// are only downloaded on-demand when the user opens them!
+const BenchmarkDrawer = lazy(() => import('./BenchmarkDrawer'));
+const LearnGuideModal = lazy(() => import('./LearnGuideModal'));
 
 interface GridPreset {
   id: string;
@@ -1035,8 +1040,18 @@ const Board3F: React.FC = () => {
                   <span className='text-xs font-extrabold tracking-tight uppercase'>
                     Motorways 3D
                   </span>
-                  <span className='text-[9.5px] opacity-60'>
-                    Rust Wasm • Kenney 3D
+                  {/* <span className='text-[9.5px] opacity-60'>
+                    Rust Wasm • @indra_journey • 3D Assets by Kenney
+                  </span> */}
+                  <span className='text-[9.5px] font-bold opacity-60'>
+                    <a
+                      href='https://www.instagram.com/indra.journey/'
+                      target='_blank'
+                      className='font-bold text-red-500 hover:text-red-600 dark:text-inherit dark:hover:text-orange-500'
+                    >
+                      @indra_journey
+                    </a>{' '}
+                    • 3D Assets by Kenney
                   </span>
                 </div>
               </div>
@@ -1484,7 +1499,9 @@ const Board3F: React.FC = () => {
                   subtleBtnClass,
                 )}
               >
-                {cameraMode === 'isometric' ? 'View: 3D Tilt' : 'View: Top-Down'}
+                {cameraMode === 'isometric'
+                  ? 'View: 3D Tilt'
+                  : 'View: Top-Down'}
               </button>
               <button
                 type='button'
@@ -1564,9 +1581,7 @@ const Board3F: React.FC = () => {
                 className='h-3.5 w-3.5 rounded-md shadow-xs'
                 style={{ backgroundColor: theme.nodes[BoardNodeState.Open] }}
               />
-              <span className='font-semibold'>
-                Open ({metrics.openCount})
-              </span>
+              <span className='font-semibold'>Open ({metrics.openCount})</span>
             </div>
 
             <div className='flex items-center gap-1.5'>
@@ -1586,9 +1601,7 @@ const Board3F: React.FC = () => {
                 className='h-3.5 w-3.5 rounded-md shadow-xs'
                 style={{ backgroundColor: theme.nodes[BoardNodeState.Path] }}
               />
-              <span className='font-semibold'>
-                Path ({metrics.pathLength})
-              </span>
+              <span className='font-semibold'>Path ({metrics.pathLength})</span>
             </div>
 
             <div className='flex items-center gap-1.5'>
@@ -1610,8 +1623,8 @@ const Board3F: React.FC = () => {
           >
             <span className='opacity-80'>
               <strong>Left-Drag</strong>: Wall •{' '}
-              <strong>Shift+Click / ⚑</strong>: CP •{' '}
-              <strong>Right-Drag</strong>: Erase
+              <strong>Shift+Click / ⚑</strong>: CP • <strong>Right-Drag</strong>
+              : Erase
             </span>
             <span className='h-3.5 w-px bg-current opacity-20' />
             <span className='font-mono font-semibold'>
@@ -1634,38 +1647,71 @@ const Board3F: React.FC = () => {
             isDockedSidebar ? 'h-full w-[32%] xl:w-[30%]' : 'contents',
           )}
         >
-          <BenchmarkDrawer
-            isOpen={isBenchmarkOpen}
-            onClose={() => setIsBenchmarkOpen(false)}
-            isDockedSidebar={isDockedSidebar}
-            onToggleDockedSidebar={() => setPreferDockedSidebar((p) => !p)}
-            isMobile={isMobile}
-            benchmarkResults={benchmarkResults}
-            activeAlgorithm={algorithm}
-            activeEngine={computeEngine}
-            wasmReady={wasmReady}
-            showAllPaths3D={showAllPaths3D}
-            onToggleShowAllPaths3D={() => setShowAllPaths3D((v) => !v)}
-            onRunAllBenchmark={handleRunAllBenchmark}
-            onPreviewAlgorithm={handlePreviewAlgorithm}
-            rows={rows}
-            cols={cols}
-            wallCount={walls.size}
-            checkpointCount={checkpoints.length}
-            theme={theme}
-          />
+          <Suspense
+            fallback={
+              <div
+                className={cn(
+                  'pointer-events-auto z-20 flex items-center justify-center rounded-2xl border p-6 text-xs font-bold shadow-xl backdrop-blur-md',
+                  isDockedSidebar
+                    ? 'h-full w-full rounded-none border-l'
+                    : 'fixed right-4 bottom-16 w-72',
+                  surfaceCardClass,
+                )}
+              >
+                Loading ECharts Benchmark...
+              </div>
+            }
+          >
+            <BenchmarkDrawer
+              isOpen={isBenchmarkOpen}
+              onClose={() => setIsBenchmarkOpen(false)}
+              isDockedSidebar={isDockedSidebar}
+              onToggleDockedSidebar={() => setPreferDockedSidebar((p) => !p)}
+              isMobile={isMobile}
+              benchmarkResults={benchmarkResults}
+              activeAlgorithm={algorithm}
+              activeEngine={computeEngine}
+              wasmReady={wasmReady}
+              showAllPaths3D={showAllPaths3D}
+              onToggleShowAllPaths3D={() => setShowAllPaths3D((v) => !v)}
+              onRunAllBenchmark={handleRunAllBenchmark}
+              onPreviewAlgorithm={handlePreviewAlgorithm}
+              rows={rows}
+              cols={cols}
+              wallCount={walls.size}
+              checkpointCount={checkpoints.length}
+              theme={theme}
+            />
+          </Suspense>
         </div>
       )}
-      {/* INTERACTIVE LEARN / HOW IT WORKS MODAL */}
-      <LearnGuideModal
-        isOpen={isLearnGuideOpen}
-        onClose={() => setIsLearnGuideOpen(false)}
-        theme={theme}
-        activeAlgorithm={algorithm}
-        onSelectAndRunAlgorithm={(algoId) => {
-          handlePreviewAlgorithm(algoId);
-        }}
-      />
+      {/* INTERACTIVE LEARN / HOW IT WORKS MODAL (Lazy-loaded on first click) */}
+      {isLearnGuideOpen && (
+        <Suspense
+          fallback={
+            <div className='pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/50 backdrop-blur-xs'>
+              <div
+                className={cn(
+                  'rounded-2xl border px-5 py-3 text-xs font-bold shadow-2xl',
+                  surfaceCardClass,
+                )}
+              >
+                Loading Interactive Guide...
+              </div>
+            </div>
+          }
+        >
+          <LearnGuideModal
+            isOpen={isLearnGuideOpen}
+            onClose={() => setIsLearnGuideOpen(false)}
+            theme={theme}
+            activeAlgorithm={algorithm}
+            onSelectAndRunAlgorithm={(algoId) => {
+              handlePreviewAlgorithm(algoId);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

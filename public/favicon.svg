@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Mini Motorways-inspired rounded board base -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#1e222e" />
+  <rect x="7" y="7" width="50" height="50" rx="11" fill="#262b38" />
+
+  <!-- Subtle 3x3 grid tiles -->
+  <rect x="12" y="12" width="11" height="11" rx="3" fill="#3563e9" />
+  <rect x="26.5" y="12" width="11" height="11" rx="3" fill="#375a75" />
+  <rect x="41" y="12" width="11" height="11" rx="3" fill="#e65555" />
+
+  <rect x="12" y="26.5" width="11" height="11" rx="3" fill="#e65555" />
+  <rect x="26.5" y="26.5" width="11" height="11" rx="3" fill="#ff8533" />
+  <rect x="41" y="26.5" width="11" height="11" rx="3" fill="#f5b83d" />
+
+  <rect x="12" y="41" width="11" height="11" rx="3" fill="#375a75" />
+  <rect x="26.5" y="41" width="11" height="11" rx="3" fill="#ff8533" />
+  <rect x="41" y="41" width="11" height="11" rx="3" fill="#1ea971" />
+
+  <!-- Continuous highway route connecting Start -> Path -> Target -->
+  <path
+    d="M17.5 17.5 H32 V46.5 H46.5"
+    stroke="#fff9ed"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Start diamond & Target ring markers -->
+  <circle cx="17.5" cy="17.5" r="3.2" fill="#ffffff" />
+  <circle cx="46.5" cy="46.5" r="3.6" stroke="#ffffff" stroke-width="2.2" fill="#1ea971" />
+</svg>
