@@ -44,6 +44,7 @@ import {
 
 import BenchmarkDrawer from './BenchmarkDrawer';
 import Grid3F, { type ComparisonPathOverlay, TILE_STEP } from './Grid3F';
+import LearnGuideModal from './LearnGuideModal';
 
 interface GridPreset {
   id: string;
@@ -186,8 +187,9 @@ const Board3F: React.FC = () => {
 
   const [celebrationTrigger, setCelebrationTrigger] = useState<number>(0);
 
-  // Apache ECharts Benchmark & Layout Mode (70:30 Docked Sidebar vs Floating)
+  // Apache ECharts Benchmark & Layout Mode (70:30 Docked Sidebar vs Floating) + Learn Guide Modal
   const [isBenchmarkOpen, setIsBenchmarkOpen] = useState<boolean>(false);
+  const [isLearnGuideOpen, setIsLearnGuideOpen] = useState<boolean>(false);
   const [preferDockedSidebar, setPreferDockedSidebar] = useState<boolean>(true);
   const [showAllPaths3D, setShowAllPaths3D] = useState<boolean>(false);
   const [benchmarkResults, setBenchmarkResults] = useState<
@@ -1150,6 +1152,20 @@ const Board3F: React.FC = () => {
 
               <button
                 type='button'
+                onClick={() => setIsLearnGuideOpen(true)}
+                className={cn(
+                  'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition',
+                  isLearnGuideOpen
+                    ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                    : subtleBtnClass,
+                )}
+                title='Open Interactive Architecture & Algorithm Handbook'
+              >
+                📖 How It Works
+              </button>
+
+              <button
+                type='button'
                 onClick={() => clearPathOverlay(true)}
                 disabled={
                   runStatus === 'idle' &&
@@ -1640,6 +1656,16 @@ const Board3F: React.FC = () => {
           />
         </div>
       )}
+      {/* INTERACTIVE LEARN / HOW IT WORKS MODAL */}
+      <LearnGuideModal
+        isOpen={isLearnGuideOpen}
+        onClose={() => setIsLearnGuideOpen(false)}
+        theme={theme}
+        activeAlgorithm={algorithm}
+        onSelectAndRunAlgorithm={(algoId) => {
+          handlePreviewAlgorithm(algoId);
+        }}
+      />
     </div>
   );
 };

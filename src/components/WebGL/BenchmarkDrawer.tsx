@@ -40,7 +40,7 @@ export interface BenchmarkDrawerProps {
   theme: ThemePalette;
 }
 
-type ChartTab = 'bars' | 'engines' | 'convergence' | 'table';
+type ChartTab = 'showcase' | 'bars' | 'engines' | 'convergence' | 'table';
 
 export interface EChartsBoxHandle {
   downloadPng: (filename: string, bgColor: string) => void;
@@ -166,6 +166,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
   theme,
 }) => {
   const [activeTab, setActiveTab] = useState<ChartTab>('bars');
+  const [isWideModal, setIsWideModal] = useState<boolean>(false);
   const [stressTestData, setStressTestData] = useState<ReturnType<
     typeof runHighScaleEngineStressTest
   > | null>(null);
@@ -690,8 +691,8 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
   const breakdownTable = (
     <div
       className={cn(
-        'overflow-x-auto rounded-xl border',
-        !isDockedSidebar && 'max-h-72 overflow-y-auto',
+        'hover-scrollbar overflow-x-auto rounded-xl border',
+        !isDockedSidebar && !isWideModal && 'max-h-72 overflow-y-auto',
         subCardBg,
       )}
     >
@@ -815,23 +816,25 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
     </div>
   );
 
-  return (
+  const drawerContent = (
     <aside
       className={cn(
-        'pointer-events-auto z-20 flex flex-col gap-3 transition-all duration-200 select-none',
-        isDockedSidebar
-          ? 'h-full w-full overflow-y-auto border-l p-4 shadow-2xl'
-          : isMobile
-            ? 'fixed inset-2 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl'
-            : 'fixed right-4 bottom-16 max-h-[82vh] w-[min(95vw,730px)] overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl',
+        'hover-scrollbar pointer-events-auto z-20 flex flex-col gap-3 transition-all duration-200 select-none',
+        isWideModal
+          ? 'max-h-[92vh] w-[min(96vw,1360px)] overflow-y-auto rounded-3xl border p-5 shadow-2xl'
+          : isDockedSidebar
+            ? 'h-full w-full overflow-y-auto border-l p-4 shadow-2xl'
+            : isMobile
+              ? 'fixed inset-2 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl'
+              : 'fixed right-4 bottom-16 max-h-[82vh] w-[min(95vw,760px)] overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-xl',
       )}
       style={{
         backgroundColor: theme.isDark
-          ? 'rgba(15, 23, 42, 0.95)'
-          : 'rgba(250, 247, 240, 0.97)',
+          ? 'rgba(15, 23, 42, 0.96)'
+          : 'rgba(250, 247, 240, 0.98)',
         borderColor: theme.isDark
-          ? 'rgba(51, 65, 85, 0.85)'
-          : 'rgba(214, 211, 209, 0.9)',
+          ? 'rgba(51, 65, 85, 0.88)'
+          : 'rgba(214, 211, 209, 0.92)',
         color: theme.isDark ? '#f1f5f9' : '#1c1917',
       }}
     >
@@ -892,14 +895,39 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
                   ? 'border-purple-500 bg-purple-600 text-white shadow-sm'
                   : cn(subCardBg, 'opacity-85 hover:opacity-100'),
               )}
-              title='Race all 6 algorithms simultaneously on the 3D board'
+              title='Race all 12 algorithms simultaneously on the 3D board'
             >
               {showAllPaths3D ? '🏎️ 3D Race: ON' : '🏎️ 3D Race'}
             </button>
           )}
 
+          {/* Wide Full Report Modal Toggle (Instagram Showcase Mode!) */}
+          <button
+            type='button'
+            onClick={() => {
+              setIsWideModal((w) => {
+                const next = !w;
+                if (next) {
+                  setActiveTab('showcase');
+                } else if (activeTab === 'showcase') {
+                  setActiveTab('bars');
+                }
+                return next;
+              });
+            }}
+            className={cn(
+              'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition',
+              isWideModal
+                ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                : cn(subCardBg, 'hover:opacity-100'),
+            )}
+            title='Expand to Wide Full Report Showcase Modal (great for full charts & social sharing)'
+          >
+            {isWideModal ? '↙ Exit Full Report' : '📺 Full Report'}
+          </button>
+
           {/* Toggle between 70:30 Docked Sidebar and Floating Popup on Desktop */}
-          {!isMobile && (
+          {!isMobile && !isWideModal && (
             <button
               type='button'
               onClick={onToggleDockedSidebar}
@@ -916,7 +944,10 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
 
           <button
             type='button'
-            onClick={onClose}
+            onClick={() => {
+              setIsWideModal(false);
+              onClose();
+            }}
             className={cn(
               'cursor-pointer rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-80',
               subCardBg,
@@ -936,6 +967,20 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
             subCardBg,
           )}
         >
+          {isWideModal && (
+            <button
+              type='button'
+              onClick={() => setActiveTab('showcase')}
+              className={cn(
+                'cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition',
+                activeTab === 'showcase'
+                  ? tabActiveClass
+                  : 'opacity-70 hover:opacity-100',
+              )}
+            >
+              🍱 Bento Showcase (All Charts)
+            </button>
+          )}
           <button
             type='button'
             onClick={() => setActiveTab('bars')}
@@ -1051,12 +1096,76 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
         </div>
       ) : (
         <>
+          {activeTab === 'showcase' && isWideModal && (
+            <div className='flex flex-col gap-3'>
+              <div className='grid grid-cols-1 gap-3 lg:grid-cols-2'>
+                <div className={cn('rounded-2xl border p-3', subCardBg)}>
+                  <div className='mb-1.5 text-xs font-extrabold opacity-80'>
+                    📊 All {ALGORITHMS.length} Algorithms — Open Frontier vs.
+                    Explored vs. Path & Compute Time
+                  </div>
+                  <EChartsBox
+                    chartHandleRef={activeChartRef}
+                    option={barChartOption}
+                    isDark={theme.isDark}
+                    heightClass='h-80'
+                    onSelectAlgo={onPreviewAlgorithm}
+                  />
+                </div>
+
+                <div className={cn('rounded-2xl border p-3', subCardBg)}>
+                  <div className='mb-1.5 text-xs font-extrabold opacity-80'>
+                    📈 Multi-Stage Target Convergence Curve (Scroll or Drag
+                    Slider to Zoom)
+                  </div>
+                  <EChartsBox
+                    option={convergenceChartOption}
+                    isDark={theme.isDark}
+                    heightClass='h-80'
+                    onSelectAlgo={onPreviewAlgorithm}
+                  />
+                </div>
+              </div>
+
+              <div className={cn('rounded-2xl border p-3', subCardBg)}>
+                <div className='mb-1.5 flex flex-wrap items-center justify-between gap-2'>
+                  <span className='text-xs font-extrabold opacity-80'>
+                    🦀 Compute Engine Showdown: JS Linear Array O(N) vs. JS
+                    Binary Min-Heap O(log N) vs. Rust Wasm
+                  </span>
+                  <button
+                    type='button'
+                    onClick={() => {
+                      const stressRes = runHighScaleEngineStressTest(120);
+                      setStressTestData(stressRes);
+                      setEngineChartMode((m) =>
+                        m === 'stress' ? 'board' : 'stress',
+                      );
+                    }}
+                    className='cursor-pointer rounded-lg border border-orange-500/40 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-bold text-orange-500 hover:bg-orange-500/25'
+                  >
+                    {engineChartMode === 'stress'
+                      ? `Showing 120×120 (14,400 Nodes) Stress Test — Click for Active Board`
+                      : `🔥 Toggle 120×120 (14,400 Nodes) Stress Test`}
+                  </button>
+                </div>
+                <EChartsBox
+                  option={engineShowdownOption}
+                  isDark={theme.isDark}
+                  heightClass='h-72'
+                  onSelectAlgo={onPreviewAlgorithm}
+                />
+              </div>
+            </div>
+          )}
+
           {activeTab === 'bars' && (
             <div className={cn('rounded-xl border p-2.5', subCardBg)}>
               <EChartsBox
                 chartHandleRef={activeChartRef}
                 option={barChartOption}
                 isDark={theme.isDark}
+                heightClass={isWideModal ? 'h-96' : 'h-72'}
                 onSelectAlgo={onPreviewAlgorithm}
               />
             </div>
@@ -1098,6 +1207,7 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
                   chartHandleRef={activeChartRef}
                   option={engineShowdownOption}
                   isDark={theme.isDark}
+                  heightClass={isWideModal ? 'h-96' : 'h-72'}
                   onSelectAlgo={onPreviewAlgorithm}
                 />
               </div>
@@ -1137,14 +1247,17 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
                 chartHandleRef={activeChartRef}
                 option={convergenceChartOption}
                 isDark={theme.isDark}
-                heightClass='h-76'
+                heightClass={isWideModal ? 'h-96' : 'h-76'}
                 onSelectAlgo={onPreviewAlgorithm}
               />
             </div>
           )}
 
-          {/* In Docked 70:30 Sidebar mode, show the full Breakdown Table right below the active chart for scrollable vertical analysis! */}
-          {(activeTab === 'table' || isDockedSidebar) && breakdownTable}
+          {/* In Docked 70:30 Sidebar mode or Full Report Showcase mode, show the full Breakdown Table right below the charts! */}
+          {(activeTab === 'table' ||
+            activeTab === 'showcase' ||
+            isDockedSidebar) &&
+            breakdownTable}
 
           {/* Quick Interactive Algorithm Pills Footer */}
           <div className='flex flex-wrap items-center justify-between gap-1.5 pt-0.5'>
@@ -1187,6 +1300,16 @@ const BenchmarkDrawer: React.FC<BenchmarkDrawerProps> = ({
       )}
     </aside>
   );
+
+  if (isWideModal) {
+    return (
+      <div className='pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm'>
+        {drawerContent}
+      </div>
+    );
+  }
+
+  return drawerContent;
 };
 
 export default BenchmarkDrawer;
